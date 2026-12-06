@@ -1,7 +1,7 @@
-name: Build OnePlus SM8250
+name: Build OnePlus 8T KB2000
 on:
   push:
-    branches: [main]
+    branches: [main, kb2000-official]
     paths:
       - .github/workflows/build.yml
       - ak3/**
@@ -32,12 +32,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             bc bison flex gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
-            libelf-dev libssl-dev libdw1t64 qemu-user zip unzip
-      - name: Install pinned Android Clang and pahole
+            libelf-dev libssl-dev qemu-user zip unzip
+      - name: Install pinned Android Clang
         run: |
           scripts/install-clang.sh "$WORK/clang"
-          scripts/install-pahole.sh "$WORK/pahole"
-          printf '%s\n' "$WORK/clang/bin" "$WORK/pahole/bin" >> "$GITHUB_PATH"
+          printf '%s\n' "$WORK/clang/bin" >> "$GITHUB_PATH"
       - name: Prepare SM8250 sources
         run: scripts/prepare-sources.sh "$WORK"
       - name: Verify AnyKernel3 keeps the boot ramdisk and DTB

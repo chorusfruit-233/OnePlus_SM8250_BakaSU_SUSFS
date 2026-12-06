@@ -5,7 +5,7 @@ Kernel base: 302ad90819725ae7040524e75c293b493b4b751c
 Preserve the existing BPF loader release selection and vendor mount/procfs code.
 
 diff --git a/block/ioprio.c b/block/ioprio.c
-index f0ee9cc33..9c06630ad 100644
+index f9821080..23ee33fc 100644
 --- a/block/ioprio.c
 +++ b/block/ioprio.c
 @@ -90,6 +90,10 @@ int ioprio_check_cap(int ioprio)
@@ -35,7 +35,7 @@ index f0ee9cc33..9c06630ad 100644
  
  			if (!user)
  				break;
-@@ -224,7 +236,15 @@ SYSCALL_DEFINE2(ioprio_get, int, which, int, who)
+@@ -221,7 +233,15 @@ SYSCALL_DEFINE2(ioprio_get, int, which, int, who)
  			if (!who)
  				user = current_user();
  			else
@@ -52,7 +52,7 @@ index f0ee9cc33..9c06630ad 100644
  			if (!user)
  				break;
 diff --git a/fs/Makefile b/fs/Makefile
-index 507e7c899..267df16b0 100644
+index f6379b7c..6f07237c 100755
 --- a/fs/Makefile
 +++ b/fs/Makefile
 @@ -14,6 +14,13 @@ obj-y :=	open.o read_write.o file_table.o super.o \
@@ -70,7 +70,7 @@ index 507e7c899..267df16b0 100644
  obj-y +=	buffer.o block_dev.o direct-io.o mpage.o
  else
 diff --git a/fs/namei.c b/fs/namei.c
-index 94f388e94..25e32f125 100644
+index 6e83cd85..6552f521 100644
 --- a/fs/namei.c
 +++ b/fs/namei.c
 @@ -40,6 +40,9 @@
@@ -137,18 +137,17 @@ index 94f388e94..25e32f125 100644
  	struct dentry *old;
  	struct inode *dir = base->d_inode;
  
--	if (dentry)
 +#ifdef CONFIG_KSU_SUSFS_SUS_PATH
 +	bool found_sus_path = false;
 +#endif // #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 +
 +#ifdef CONFIG_KSU_SUSFS_SUS_PATH
 +	if (dentry) {
- 		return dentry;
++		return dentry;
 +	}
 +#else // #ifdef CONFIG_KSU_SUSFS_SUS_PATH
-+	if (dentry)
-+		return dentry;	
+ 	if (dentry)
+ 		return dentry;
 +#endif
  
  	/* Don't create child dentry for a dead directory. */
@@ -326,7 +325,7 @@ index 94f388e94..25e32f125 100644
  
  	nd->flags &= ~LOOKUP_PARENT;
  	return walk_component(nd, 0);
-@@ -3274,15 +3400,39 @@ static int lookup_open(struct nameidata *nd, struct path *path,
+@@ -3254,15 +3380,39 @@ static int lookup_open(struct nameidata *nd, struct path *path,
  	int error, create_error = 0;
  	umode_t mode = op->mode;
  	DECLARE_WAIT_QUEUE_HEAD_ONSTACK(wq);
@@ -366,7 +365,7 @@ index 94f388e94..25e32f125 100644
  			if (IS_ERR(dentry))
  				return PTR_ERR(dentry);
  		}
-@@ -3407,6 +3557,10 @@ static int do_last(struct nameidata *nd,
+@@ -3387,6 +3537,10 @@ static int do_last(struct nameidata *nd,
  	struct path path;
  	int error;
  
@@ -377,7 +376,7 @@ index 94f388e94..25e32f125 100644
  	nd->flags &= ~LOOKUP_PARENT;
  	nd->flags |= op->intent;
  
-@@ -3617,9 +3771,30 @@ static int do_tmpfile(struct nameidata *nd, unsigned flags,
+@@ -3595,9 +3749,30 @@ static int do_tmpfile(struct nameidata *nd, unsigned flags,
  		const struct open_flags *op,
  		struct file *file)
  {
@@ -408,7 +407,7 @@ index 94f388e94..25e32f125 100644
  	if (unlikely(error))
  		return error;
  	error = mnt_want_write(path.mnt);
-@@ -3647,9 +3822,30 @@ static int do_tmpfile(struct nameidata *nd, unsigned flags,
+@@ -3625,9 +3800,30 @@ static int do_tmpfile(struct nameidata *nd, unsigned flags,
  
  static int do_o_path(struct nameidata *nd, unsigned flags, struct file *file)
  {
@@ -439,7 +438,7 @@ index 94f388e94..25e32f125 100644
  		audit_inode(nd->name, path.dentry, 0);
  		error = vfs_open(&path, file);
  		path_put(&path);
-@@ -3660,6 +3856,11 @@ static int do_o_path(struct nameidata *nd, unsigned flags, struct file *file)
+@@ -3638,6 +3834,11 @@ static int do_o_path(struct nameidata *nd, unsigned flags, struct file *file)
  static struct file *path_openat(struct nameidata *nd,
  			const struct open_flags *op, unsigned flags)
  {
@@ -451,7 +450,7 @@ index 94f388e94..25e32f125 100644
  	struct file *file;
  	int error;
  
-@@ -3678,8 +3879,44 @@ static struct file *path_openat(struct nameidata *nd,
+@@ -3656,8 +3857,44 @@ static struct file *path_openat(struct nameidata *nd,
  			nd->flags &= ~(LOOKUP_OPEN|LOOKUP_CREATE|LOOKUP_EXCL);
  			s = trailing_symlink(nd);
  		}
@@ -496,7 +495,7 @@ index 94f388e94..25e32f125 100644
  	if (likely(!error)) {
  		if (likely(file->f_mode & FMODE_OPENED))
  			return file;
-@@ -3696,6 +3933,10 @@ static struct file *path_openat(struct nameidata *nd,
+@@ -3674,6 +3911,10 @@ static struct file *path_openat(struct nameidata *nd,
  	return ERR_PTR(error);
  }
  
@@ -507,7 +506,7 @@ index 94f388e94..25e32f125 100644
  struct file *do_filp_open(int dfd, struct filename *pathname,
  		const struct open_flags *op)
  {
-@@ -4908,7 +5149,18 @@ int vfs_readlink(struct dentry *dentry, char __user *buffer, int buflen)
+@@ -4886,7 +5127,18 @@ int vfs_readlink(struct dentry *dentry, char __user *buffer, int buflen)
  
  	if (unlikely(!(inode->i_opflags & IOP_DEFAULT_READLINK))) {
  		if (unlikely(inode->i_op->readlink))
@@ -526,7 +525,7 @@ index 94f388e94..25e32f125 100644
  
  		if (!d_is_symlink(dentry))
  			return -EINVAL;
-@@ -4924,6 +5176,15 @@ int vfs_readlink(struct dentry *dentry, char __user *buffer, int buflen)
+@@ -4902,6 +5154,15 @@ int vfs_readlink(struct dentry *dentry, char __user *buffer, int buflen)
  		if (IS_ERR(link))
  			return PTR_ERR(link);
  	}
@@ -543,7 +542,7 @@ index 94f388e94..25e32f125 100644
  	do_delayed_call(&done);
  	return res;
 diff --git a/fs/namespace.c b/fs/namespace.c
-index c46c80918..3c989dbbf 100644
+index 268b7440..4ff7797e 100755
 --- a/fs/namespace.c
 +++ b/fs/namespace.c
 @@ -26,6 +26,9 @@
@@ -821,7 +820,7 @@ index c46c80918..3c989dbbf 100644
  	/* Don't allow unprivileged users to change mount flags */
  	if (flag & CL_UNPRIVILEGED) {
  		mnt->mnt.mnt_flags |= MNT_LOCK_ATIME;
-@@ -3000,6 +3209,9 @@ struct mnt_namespace *copy_mnt_ns(unsigned long flags, struct mnt_namespace *ns,
+@@ -2944,6 +3153,9 @@ struct mnt_namespace *copy_mnt_ns(unsigned long flags, struct mnt_namespace *ns,
  	copy_flags = CL_COPY_UNBINDABLE | CL_EXPIRE;
  	if (user_ns != ns->user_ns)
  		copy_flags |= CL_SHARED_TO_SLAVE | CL_UNPRIVILEGED;
@@ -831,7 +830,7 @@ index c46c80918..3c989dbbf 100644
  	new = copy_tree(old, old->mnt.mnt_root, copy_flags);
  	if (IS_ERR(new)) {
  		namespace_unlock();
-@@ -3582,3 +3794,43 @@ const struct proc_ns_operations mntns_operations = {
+@@ -3526,3 +3738,43 @@ const struct proc_ns_operations mntns_operations = {
  	.install	= mntns_install,
  	.owner		= mntns_owner,
  };
@@ -876,7 +875,7 @@ index c46c80918..3c989dbbf 100644
 +}
 +#endif // #ifdef CONFIG_KSU_SUSFS
 diff --git a/fs/notify/fdinfo.c b/fs/notify/fdinfo.c
-index 74aeabbf0..b3833eba5 100644
+index 86fcf581..a438ffba 100644
 --- a/fs/notify/fdinfo.c
 +++ b/fs/notify/fdinfo.c
 @@ -13,6 +13,9 @@
@@ -934,10 +933,11 @@ index 74aeabbf0..b3833eba5 100644
  {
  	struct inotify_inode_mark *inode_mark;
  	struct inode *inode;
-@@ -83,6 +106,60 @@ static void inotify_fdinfo(struct seq_file *m, struct fsnotify_mark *mark)
- 	inode_mark = container_of(mark, struct inotify_inode_mark, fsn_mark);
- 	inode = igrab(fsnotify_conn_inode(mark->connector));
- 	if (inode) {
+@@ -90,6 +113,61 @@ static void inotify_fdinfo(struct seq_file *m, struct fsnotify_mark *mark)
+ 		 * used only internally to the kernel.
+ 		 */
+ 		u32 mask = mark->mask & IN_ALL_EVENTS;
++
 +#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 +		if (susfs_is_current_app_uid()) {
 +			bool is_fuse = false;
@@ -945,9 +945,9 @@ index 74aeabbf0..b3833eba5 100644
 +				unsigned long ino = inode->i_ino;
 +				dev_t dev = inode->i_sb->s_dev;
 +				susfs_sus_kstat_spoof_inotify_fdinfo(&ino, &dev);
-+				seq_printf(m, "inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:0 ",
++				seq_printf(m, "inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:%x ",
 +						inode_mark->wd, ino, dev,
-+						inotify_mark_user_mask(mark));
++						mask, mark->ignored_mask);
 +				show_mark_fhandle(m, inode);
 +				seq_putc(m, '\n');
 +				iput(inode);
@@ -975,9 +975,9 @@ index 74aeabbf0..b3833eba5 100644
 +				if (!d_backing_inode(path.dentry)) {
 +					goto out_path_put;
 +				}
-+				seq_printf(m, "inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:0 ",
++				seq_printf(m, "inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:%x ",
 +						inode_mark->wd, d_backing_inode(path.dentry)->i_ino, d_backing_inode(path.dentry)->i_sb->s_dev,
-+						inotify_mark_user_mask(mark));
++						mask, mark->ignored_mask);
 +				show_mark_fhandle(m, d_backing_inode(path.dentry));
 +				seq_putc(m, '\n');
 +				path_put(&path);
@@ -992,10 +992,10 @@ index 74aeabbf0..b3833eba5 100644
 +		}
 +orig_flow:
 +#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
- 		seq_printf(m, "inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:0 ",
+ 		seq_printf(m, "inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:%x ",
  			   inode_mark->wd, inode->i_ino, inode->i_sb->s_dev,
- 			   inotify_mark_user_mask(mark));
-@@ -101,7 +178,11 @@ void inotify_show_fdinfo(struct seq_file *m, struct file *f)
+ 			   mask, mark->ignored_mask);
+@@ -108,7 +186,11 @@ void inotify_show_fdinfo(struct seq_file *m, struct file *f)
  
  #ifdef CONFIG_FANOTIFY
  
@@ -1008,7 +1008,7 @@ index 74aeabbf0..b3833eba5 100644
  	unsigned int mflags = 0;
  	struct inode *inode;
 diff --git a/fs/proc/base.c b/fs/proc/base.c
-index abf106b15..91a30c9fb 100644
+index c5e97e16..91117a75 100755
 --- a/fs/proc/base.c
 +++ b/fs/proc/base.c
 @@ -95,6 +95,9 @@
@@ -1021,7 +1021,7 @@ index abf106b15..91a30c9fb 100644
  #include <trace/events/oom.h>
  #include "internal.h"
  #include "fd.h"
-@@ -1901,6 +1904,10 @@ static const char *proc_pid_get_link(struct dentry *dentry,
+@@ -1897,6 +1900,10 @@ static const char *proc_pid_get_link(struct dentry *dentry,
  	return ERR_PTR(error);
  }
  
@@ -1032,7 +1032,7 @@ index abf106b15..91a30c9fb 100644
  static int do_proc_readlink(struct path *path, char __user *buffer, int buflen)
  {
  	char *tmp = (char *)__get_free_page(GFP_KERNEL);
-@@ -1910,6 +1917,17 @@ static int do_proc_readlink(struct path *path, char __user *buffer, int buflen)
+@@ -1906,6 +1913,17 @@ static int do_proc_readlink(struct path *path, char __user *buffer, int buflen)
  	if (!tmp)
  		return -ENOMEM;
  
@@ -1050,7 +1050,7 @@ index abf106b15..91a30c9fb 100644
  	pathname = d_path(path, tmp, PAGE_SIZE);
  	len = PTR_ERR(pathname);
  	if (IS_ERR(pathname))
-@@ -2503,6 +2521,10 @@ proc_map_files_readdir(struct file *file, struct dir_context *ctx)
+@@ -2499,6 +2517,10 @@ proc_map_files_readdir(struct file *file, struct dir_context *ctx)
  				vma = vma->vm_next) {
  			if (!vma->vm_file)
  				continue;
@@ -1062,7 +1062,7 @@ index abf106b15..91a30c9fb 100644
  				continue;
  
 diff --git a/fs/proc/cmdline.c b/fs/proc/cmdline.c
-index fa762c5fb..5c42eb61f 100644
+index fa762c5f..5c42eb61 100644
 --- a/fs/proc/cmdline.c
 +++ b/fs/proc/cmdline.c
 @@ -4,8 +4,20 @@
@@ -1087,7 +1087,7 @@ index fa762c5fb..5c42eb61f 100644
  	seq_putc(m, '\n');
  	return 0;
 diff --git a/fs/proc/fd.c b/fs/proc/fd.c
-index 81882a132..8e0265f59 100644
+index 81882a13..8e0265f5 100644
 --- a/fs/proc/fd.c
 +++ b/fs/proc/fd.c
 @@ -12,11 +12,22 @@
@@ -1156,7 +1156,7 @@ index 81882a132..8e0265f59 100644
  	if (seq_has_overflowed(m))
  		goto out;
 diff --git a/fs/proc/task_mmu.c b/fs/proc/task_mmu.c
-index 8b9c485e3..a6062deee 100644
+index 7924230e..b96f1951 100755
 --- a/fs/proc/task_mmu.c
 +++ b/fs/proc/task_mmu.c
 @@ -22,6 +22,9 @@
@@ -1221,7 +1221,7 @@ index 8b9c485e3..a6062deee 100644
  	}
  
  	start = vma->vm_start;
-@@ -845,6 +883,13 @@ static int show_smap(struct seq_file *m, void *v)
+@@ -847,6 +885,13 @@ static int show_smap(struct seq_file *m, void *v)
  	struct vm_area_struct *vma = v;
  	struct mem_size_stats mss;
  
@@ -1235,7 +1235,7 @@ index 8b9c485e3..a6062deee 100644
  	memset(&mss, 0, sizeof(mss));
  
  	smap_gather_stats(vma, &mss);
-@@ -920,7 +965,17 @@ static int show_smaps_rollup(struct seq_file *m, void *v)
+@@ -922,7 +967,17 @@ static int show_smaps_rollup(struct seq_file *m, void *v)
  	hold_task_mempolicy(priv);
  
  	for (vma = priv->mm->mmap; vma; vma = vma->vm_next) {
@@ -1253,7 +1253,7 @@ index 8b9c485e3..a6062deee 100644
  		last_vma_end = vma->vm_end;
  	}
  
-@@ -1573,6 +1628,9 @@ static ssize_t pagemap_read(struct file *file, char __user *buf,
+@@ -1575,6 +1630,9 @@ static ssize_t pagemap_read(struct file *file, char __user *buf,
  	unsigned long start_vaddr;
  	unsigned long end_vaddr;
  	int ret = 0, copied = 0;
@@ -1263,7 +1263,7 @@ index 8b9c485e3..a6062deee 100644
  
  	if (!mm || !mmget_not_zero(mm))
  		goto out;
-@@ -1631,7 +1689,15 @@ static ssize_t pagemap_read(struct file *file, char __user *buf,
+@@ -1633,7 +1691,15 @@ static ssize_t pagemap_read(struct file *file, char __user *buf,
  		ret = down_read_killable(&mm->mmap_sem);
  		if (ret)
  			goto out_free;
@@ -1280,7 +1280,7 @@ index 8b9c485e3..a6062deee 100644
  		start_vaddr = end;
  
 diff --git a/fs/proc_namespace.c b/fs/proc_namespace.c
-index bd07f0f4f..6e819a48d 100644
+index bd07f0f4..6e819a48 100644
 --- a/fs/proc_namespace.c
 +++ b/fs/proc_namespace.c
 @@ -12,12 +12,20 @@
@@ -1503,7 +1503,7 @@ index bd07f0f4f..6e819a48d 100644
  }
  
 diff --git a/fs/readdir.c b/fs/readdir.c
-index 3c5ce8a0d..db1364aa5 100644
+index 443270f6..e98180df 100644
 --- a/fs/readdir.c
 +++ b/fs/readdir.c
 @@ -20,9 +20,16 @@
@@ -1543,7 +1543,7 @@ index 3c5ce8a0d..db1364aa5 100644
  
  	if (buf->result)
  		return -EINVAL;
-@@ -140,6 +153,18 @@ static int fillonedir(struct dir_context *ctx, const char *name, int namlen,
+@@ -137,6 +150,18 @@ static int fillonedir(struct dir_context *ctx, const char *name, int namlen,
  		buf->result = -EOVERFLOW;
  		return -EOVERFLOW;
  	}
@@ -1562,7 +1562,7 @@ index 3c5ce8a0d..db1364aa5 100644
  	buf->result++;
  	dirent = buf->dirent;
  	if (!access_ok(VERIFY_WRITE, dirent,
-@@ -171,6 +196,10 @@ SYSCALL_DEFINE3(old_readdir, unsigned int, fd,
+@@ -168,6 +193,10 @@ SYSCALL_DEFINE3(old_readdir, unsigned int, fd,
  	if (!f.file)
  		return -EBADF;
  
@@ -1573,7 +1573,7 @@ index 3c5ce8a0d..db1364aa5 100644
  	error = iterate_dir(f.file, &buf.ctx);
  	if (buf.result)
  		error = buf.result;
-@@ -195,6 +224,9 @@ struct linux_dirent {
+@@ -192,6 +221,9 @@ struct linux_dirent {
  struct getdents_callback {
  	struct dir_context ctx;
  	struct linux_dirent __user * current_dir;
@@ -1583,7 +1583,7 @@ index 3c5ce8a0d..db1364aa5 100644
  	struct linux_dirent __user * previous;
  	int count;
  	int error;
-@@ -209,6 +241,9 @@ static int filldir(struct dir_context *ctx, const char *name, int namlen,
+@@ -206,6 +238,9 @@ static int filldir(struct dir_context *ctx, const char *name, int namlen,
  	unsigned long d_ino;
  	int reclen = ALIGN(offsetof(struct linux_dirent, d_name) + namlen + 2,
  		sizeof(long));
@@ -1593,7 +1593,7 @@ index 3c5ce8a0d..db1364aa5 100644
  
  	buf->error = verify_dirent_name(name, namlen);
  	if (unlikely(buf->error))
-@@ -228,6 +263,18 @@ static int filldir(struct dir_context *ctx, const char *name, int namlen,
+@@ -225,6 +260,18 @@ static int filldir(struct dir_context *ctx, const char *name, int namlen,
  		if (__put_user(offset, &dirent->d_off))
  			goto efault;
  	}
@@ -1612,7 +1612,7 @@ index 3c5ce8a0d..db1364aa5 100644
  	dirent = buf->current_dir;
  	if (__put_user(d_ino, &dirent->d_ino))
  		goto efault;
-@@ -268,6 +315,9 @@ SYSCALL_DEFINE3(getdents, unsigned int, fd,
+@@ -265,6 +312,9 @@ SYSCALL_DEFINE3(getdents, unsigned int, fd,
  	if (!f.file)
  		return -EBADF;
  
@@ -1622,7 +1622,7 @@ index 3c5ce8a0d..db1364aa5 100644
  	error = iterate_dir(f.file, &buf.ctx);
  	if (error >= 0)
  		error = buf.error;
-@@ -285,6 +335,9 @@ SYSCALL_DEFINE3(getdents, unsigned int, fd,
+@@ -282,6 +332,9 @@ SYSCALL_DEFINE3(getdents, unsigned int, fd,
  struct getdents_callback64 {
  	struct dir_context ctx;
  	struct linux_dirent64 __user * current_dir;
@@ -1632,7 +1632,7 @@ index 3c5ce8a0d..db1364aa5 100644
  	struct linux_dirent64 __user * previous;
  	int count;
  	int error;
-@@ -298,6 +351,9 @@ static int filldir64(struct dir_context *ctx, const char *name, int namlen,
+@@ -295,6 +348,9 @@ static int filldir64(struct dir_context *ctx, const char *name, int namlen,
  		container_of(ctx, struct getdents_callback64, ctx);
  	int reclen = ALIGN(offsetof(struct linux_dirent64, d_name) + namlen + 1,
  		sizeof(u64));
@@ -1642,7 +1642,7 @@ index 3c5ce8a0d..db1364aa5 100644
  
  	buf->error = verify_dirent_name(name, namlen);
  	if (unlikely(buf->error))
-@@ -312,6 +368,18 @@ static int filldir64(struct dir_context *ctx, const char *name, int namlen,
+@@ -309,6 +365,18 @@ static int filldir64(struct dir_context *ctx, const char *name, int namlen,
  		if (__put_user(offset, &dirent->d_off))
  			goto efault;
  	}
@@ -1661,7 +1661,7 @@ index 3c5ce8a0d..db1364aa5 100644
  	dirent = buf->current_dir;
  	if (__put_user(ino, &dirent->d_ino))
  		goto efault;
-@@ -354,6 +422,9 @@ int ksys_getdents64(unsigned int fd, struct linux_dirent64 __user *dirent,
+@@ -351,6 +419,9 @@ int ksys_getdents64(unsigned int fd, struct linux_dirent64 __user *dirent,
  	if (!f.file)
  		return -EBADF;
  
@@ -1671,7 +1671,7 @@ index 3c5ce8a0d..db1364aa5 100644
  	error = iterate_dir(f.file, &buf.ctx);
  	if (error >= 0)
  		error = buf.error;
-@@ -387,6 +458,9 @@ struct compat_old_linux_dirent {
+@@ -384,6 +455,9 @@ struct compat_old_linux_dirent {
  struct compat_readdir_callback {
  	struct dir_context ctx;
  	struct compat_old_linux_dirent __user *dirent;
@@ -1681,7 +1681,7 @@ index 3c5ce8a0d..db1364aa5 100644
  	int result;
  };
  
-@@ -398,6 +472,9 @@ static int compat_fillonedir(struct dir_context *ctx, const char *name,
+@@ -395,6 +469,9 @@ static int compat_fillonedir(struct dir_context *ctx, const char *name,
  		container_of(ctx, struct compat_readdir_callback, ctx);
  	struct compat_old_linux_dirent __user *dirent;
  	compat_ulong_t d_ino;
@@ -1691,7 +1691,7 @@ index 3c5ce8a0d..db1364aa5 100644
  
  	if (buf->result)
  		return -EINVAL;
-@@ -409,6 +486,18 @@ static int compat_fillonedir(struct dir_context *ctx, const char *name,
+@@ -403,6 +480,18 @@ static int compat_fillonedir(struct dir_context *ctx, const char *name,
  		buf->result = -EOVERFLOW;
  		return -EOVERFLOW;
  	}
@@ -1710,7 +1710,7 @@ index 3c5ce8a0d..db1364aa5 100644
  	buf->result++;
  	dirent = buf->dirent;
  	if (!access_ok(VERIFY_WRITE, dirent,
-@@ -440,6 +529,9 @@ COMPAT_SYSCALL_DEFINE3(old_readdir, unsigned int, fd,
+@@ -434,6 +523,9 @@ COMPAT_SYSCALL_DEFINE3(old_readdir, unsigned int, fd,
  	if (!f.file)
  		return -EBADF;
  
@@ -1720,7 +1720,7 @@ index 3c5ce8a0d..db1364aa5 100644
  	error = iterate_dir(f.file, &buf.ctx);
  	if (buf.result)
  		error = buf.result;
-@@ -458,6 +550,9 @@ struct compat_linux_dirent {
+@@ -452,6 +544,9 @@ struct compat_linux_dirent {
  struct compat_getdents_callback {
  	struct dir_context ctx;
  	struct compat_linux_dirent __user *current_dir;
@@ -1730,7 +1730,7 @@ index 3c5ce8a0d..db1364aa5 100644
  	struct compat_linux_dirent __user *previous;
  	int count;
  	int error;
-@@ -472,10 +567,14 @@ static int compat_filldir(struct dir_context *ctx, const char *name, int namlen,
+@@ -466,10 +561,14 @@ static int compat_filldir(struct dir_context *ctx, const char *name, int namlen,
  	compat_ulong_t d_ino;
  	int reclen = ALIGN(offsetof(struct compat_linux_dirent, d_name) +
  		namlen + 2, sizeof(compat_long_t));
@@ -1745,7 +1745,7 @@ index 3c5ce8a0d..db1364aa5 100644
  	d_ino = ino;
  	if (sizeof(d_ino) < sizeof(ino) && d_ino != ino) {
  		buf->error = -EOVERFLOW;
-@@ -488,6 +587,18 @@ static int compat_filldir(struct dir_context *ctx, const char *name, int namlen,
+@@ -482,6 +581,18 @@ static int compat_filldir(struct dir_context *ctx, const char *name, int namlen,
  		if (__put_user(offset, &dirent->d_off))
  			goto efault;
  	}
@@ -1764,7 +1764,7 @@ index 3c5ce8a0d..db1364aa5 100644
  	dirent = buf->current_dir;
  	if (__put_user(d_ino, &dirent->d_ino))
  		goto efault;
-@@ -528,6 +639,10 @@ COMPAT_SYSCALL_DEFINE3(getdents, unsigned int, fd,
+@@ -522,6 +633,10 @@ COMPAT_SYSCALL_DEFINE3(getdents, unsigned int, fd,
  	if (!f.file)
  		return -EBADF;
  
@@ -1776,7 +1776,7 @@ index 3c5ce8a0d..db1364aa5 100644
  	if (error >= 0)
  		error = buf.error;
 diff --git a/fs/stat.c b/fs/stat.c
-index 3660fcb22..154234922 100644
+index f8e6fb2c..2238eec5 100644
 --- a/fs/stat.c
 +++ b/fs/stat.c
 @@ -21,6 +21,15 @@
@@ -1840,7 +1840,7 @@ index 3660fcb22..154234922 100644
  }
  EXPORT_SYMBOL(vfs_getattr_nosec);
 diff --git a/fs/statfs.c b/fs/statfs.c
-index 29786598c..47e323a19 100644
+index 56f655f7..c3375b70 100644
 --- a/fs/statfs.c
 +++ b/fs/statfs.c
 @@ -9,6 +9,10 @@
@@ -1941,7 +1941,7 @@ index 29786598c..47e323a19 100644
  	error = statfs_by_dentry(path->dentry, buf);
  	if (!error)
 diff --git a/fs/super.c b/fs/super.c
-index 08d39b2f7..2206fedb5 100644
+index 7fa6fe5f..a1a00770 100644
 --- a/fs/super.c
 +++ b/fs/super.c
 @@ -36,8 +36,16 @@
@@ -1986,7 +1986,7 @@ index 08d39b2f7..2206fedb5 100644
  	 * Always return at least 1 from get_anon_bdev.
 diff --git a/fs/susfs.c b/fs/susfs.c
 new file mode 100644
-index 000000000..baba2a221
+index 00000000..baba2a22
 --- /dev/null
 +++ b/fs/susfs.c
 @@ -0,0 +1,2698 @@
@@ -4690,7 +4690,7 @@ index 000000000..baba2a221
 +
 diff --git a/include/linux/susfs.h b/include/linux/susfs.h
 new file mode 100644
-index 000000000..a58550de9
+index 00000000..a58550de
 --- /dev/null
 +++ b/include/linux/susfs.h
 @@ -0,0 +1,261 @@
@@ -4957,7 +4957,7 @@ index 000000000..a58550de9
 +#endif
 diff --git a/include/linux/susfs_def.h b/include/linux/susfs_def.h
 new file mode 100644
-index 000000000..f4dd686bd
+index 00000000..f4dd686b
 --- /dev/null
 +++ b/include/linux/susfs_def.h
 @@ -0,0 +1,229 @@
@@ -5191,7 +5191,7 @@ index 000000000..f4dd686bd
 +		susfs_is_current_proc_umounted_app()
 +#endif // #ifndef KSU_SUSFS_DEF_H
 diff --git a/kernel/kallsyms.c b/kernel/kallsyms.c
-index b8ec1dbd1..3a83a54af 100644
+index b8ec1dbd..3a83a54a 100644
 --- a/kernel/kallsyms.c
 +++ b/kernel/kallsyms.c
 @@ -24,6 +24,9 @@
@@ -5242,7 +5242,7 @@ index b8ec1dbd1..3a83a54af 100644
  }
  
 diff --git a/kernel/sys.c b/kernel/sys.c
-index cf6cf0d79..fee762d38 100644
+index db88cc3a..dd493e5f 100644
 --- a/kernel/sys.c
 +++ b/kernel/sys.c
 @@ -198,6 +198,10 @@ static int set_one_prio(struct task_struct *p, int niceval, int error)
@@ -5296,11 +5296,11 @@ index cf6cf0d79..fee762d38 100644
 +	if (static_branch_likely(&susfs_is_uname_spoof_buffer_set))
 +		susfs_spoof_uname(&tmp);
 +#endif
- 	if (!strncmp(current->comm, "bpfloader", 9) ||
- 	    !strncmp(current->comm, "netbpfload", 10) ||
- 	    !strncmp(current->comm, "netd", 4) ||
+ 	up_read(&uts_sem);
+ 	if (copy_to_user(name, &tmp, sizeof(tmp)))
+ 		return -EFAULT;
 diff --git a/mm/memory.c b/mm/memory.c
-index 9b6d440f8..6a6b37cbf 100644
+index 6aea8c91..282c5806 100755
 --- a/mm/memory.c
 +++ b/mm/memory.c
 @@ -81,6 +81,10 @@
@@ -5314,7 +5314,7 @@ index 9b6d440f8..6a6b37cbf 100644
  #include "internal.h"
  
  #define CREATE_TRACE_POINTS
-@@ -5262,12 +5266,21 @@ int __access_remote_vm(struct task_struct *tsk, struct mm_struct *mm,
+@@ -5172,12 +5176,21 @@ int __access_remote_vm(struct task_struct *tsk, struct mm_struct *mm,
  	if (down_read_killable(&mm->mmap_sem))
  		return 0;
  
@@ -5337,7 +5337,7 @@ index 9b6d440f8..6a6b37cbf 100644
  				gup_flags, &page, &vma, NULL);
  		if (ret <= 0) {
 diff --git a/security/selinux/avc.c b/security/selinux/avc.c
-index 917c4d0fb..7e8324014 100644
+index 2d1b7a16..6a0a60dd 100755
 --- a/security/selinux/avc.c
 +++ b/security/selinux/avc.c
 @@ -167,6 +167,11 @@ static void avc_dump_av(struct audit_buffer *ab, u16 tclass, u32 av)

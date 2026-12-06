@@ -6,7 +6,7 @@ config="$root/configs/sm8250.json"
 work=${1:?Usage: scripts/prepare-sources.sh WORK_DIRECTORY}
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
-kernel="$work/kernel"
+kernel="$work/kernel/msm-4.19"
 
 read_config() {
     jq -er "$1" "$config"
@@ -51,6 +51,10 @@ commit_adaptation() {
 }
 
 fetch_source kernel "$kernel" shallow
+fetch_source kernel_modules "$work/official-modules" shallow
+# OnePlus publishes the two halves of this kernel with Android tree paths.
+ln -s official-modules/vendor "$work/vendor"
+cp -a "$work/official-modules/kernel/msm-4.19/techpack/." "$kernel/techpack/"
 fetch_source bakasu "$kernel/KernelSU" full
 fetch_source baseband_guard "$kernel/Baseband-guard" full
 fetch_source hybridmount "$work/hybridmount" shallow
@@ -64,6 +68,7 @@ hybrid_path=$(read_config .hybridmount.path)
 mkdir "$kernel/fs/hybridmount"
 cp -a "$work/hybridmount/$hybrid_path/." "$kernel/fs/hybridmount/"
 
+apply_patch "$kernel" "$(read_config .mihomo.patch)"
 apply_patch "$kernel" susfs-4.19.patch
 apply_patch "$kernel" sm8250-integration.patch
 apply_patch "$kernel" hybridmount-4.19.patch

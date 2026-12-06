@@ -1,0 +1,1413 @@
+Mihomo eBPF support for the official OnePlus KB2000 kernel
+
+Port the missing TC socket assignment and hash/LRU interfaces from the SDM845 build (3ee4f40 and 95bd4d3). Keep the 4.19 packet rewrite, cgroup socket address and JIT implementations.
+
+diff --git a/include/linux/bpf.h b/include/linux/bpf.h
+index 3cefd1bf..3829912b 100755
+--- a/include/linux/bpf.h
++++ b/include/linux/bpf.h
+@@ -52,6 +52,8 @@ struct bpf_map_ops {
+ 	int (*map_check_btf)(const struct bpf_map *map,
+ 			     const struct btf_type *key_type,
+ 			     const struct btf_type *value_type);
++	int (*map_lookup_and_delete_elem)(struct bpf_map *map, void *key,
++					  void *value);
+ };
+ 
+ struct bpf_map {
+@@ -153,6 +155,7 @@ enum bpf_arg_type {
+ 	ARG_CONST_SIZE,		/* number of bytes accessed from memory */
+ 	ARG_CONST_SIZE_OR_ZERO,	/* number of bytes accessed from memory or 0 */
+ 
++	ARG_PTR_TO_SOCK_COMMON, /* referenced full, timewait or request socket */
+ 	ARG_PTR_TO_CTX,		/* pointer to context */
+ 	ARG_ANYTHING,		/* any (initialized) argument is ok */
+ };
+@@ -161,6 +164,8 @@ enum bpf_arg_type {
+ enum bpf_return_type {
+ 	RET_INTEGER,			/* function returns integer */
+ 	RET_VOID,			/* function doesn't return anything */
++	RET_PTR_TO_SOCKET_OR_NULL,
++	RET_PTR_TO_SOCK_COMMON_OR_NULL,
+ 	RET_PTR_TO_MAP_VALUE,		/* returns a pointer to map elem value */
+ 	RET_PTR_TO_MAP_VALUE_OR_NULL,	/* returns a pointer to map elem value or NULL */
+ };
+@@ -213,6 +218,10 @@ enum bpf_reg_type {
+ 	PTR_TO_PACKET_META,	 /* skb->data - meta_len */
+ 	PTR_TO_PACKET,		 /* reg points to skb->data */
+ 	PTR_TO_PACKET_END,	 /* skb->data + headlen */
++	PTR_TO_SOCKET,
++	PTR_TO_SOCKET_OR_NULL,
++	PTR_TO_SOCK_COMMON,
++	PTR_TO_SOCK_COMMON_OR_NULL,
+ };
+ 
+ /* The information passed from prog-specific *_is_valid_access
+@@ -256,6 +265,16 @@ struct bpf_verifier_ops {
+ 				  struct bpf_prog *prog, u32 *target_size);
+ };
+ 
++#ifdef CONFIG_INET
++bool bpf_sock_common_is_valid_access(int off, int size,
++				     enum bpf_access_type type,
++				     struct bpf_insn_access_aux *info);
++u32 bpf_sock_convert_ctx_access(enum bpf_access_type type,
++			       const struct bpf_insn *src,
++			       struct bpf_insn *dst,
++			       struct bpf_prog *prog, u32 *target_size);
++#endif
++
+ struct bpf_prog_offload_ops {
+ 	int (*insn_hook)(struct bpf_verifier_env *env,
+ 			 int insn_idx, int prev_insn_idx);
+diff --git a/include/linux/bpf_verifier.h b/include/linux/bpf_verifier.h
+index 91393724..0ca6d1f2 100644
+--- a/include/linux/bpf_verifier.h
++++ b/include/linux/bpf_verifier.h
+@@ -62,6 +62,8 @@ struct bpf_reg_state {
+ 	 * came from, when one is tested for != NULL.
+ 	 */
+ 	u32 id;
++	/* Lifetime shared by all aliases of a socket lookup result. */
++	u32 ref_obj_id;
+ 	/* Ordering of fields matters.  See states_equal() */
+ 	/* For scalar types (SCALAR_VALUE), this represents our knowledge of
+ 	 * the actual value.
+@@ -105,6 +107,11 @@ struct bpf_stack_state {
+ 	u8 slot_type[BPF_REG_SIZE];
+ };
+ 
++struct bpf_reference_state {
++	int id;
++	int insn_idx;
++};
++
+ /* state of the program:
+  * type of all registers and stack info
+  */
+@@ -123,7 +130,9 @@ struct bpf_func_state {
+ 	 */
+ 	u32 subprogno;
+ 
+-	/* should be second to last. See copy_func_state() */
++	/* The following fields must be last. See copy_func_state(). */
++	int acquired_refs;
++	struct bpf_reference_state *refs;
+ 	int allocated_stack;
+ 	struct bpf_stack_state *stack;
+ };
+diff --git a/include/net/addrconf.h b/include/net/addrconf.h
+index ae614b57..d8680fab 100644
+--- a/include/net/addrconf.h
++++ b/include/net/addrconf.h
+@@ -264,9 +264,12 @@ struct ipv6_stub {
+ extern const struct ipv6_stub *ipv6_stub __read_mostly;
+ 
+ /* A stub used by bpf helpers. Similarly ugly as ipv6_stub */
++struct bpf_sock_tuple;
+ struct ipv6_bpf_stub {
+ 	int (*inet6_bind)(struct sock *sk, struct sockaddr *uaddr, int addr_len,
+ 			  bool force_bind_address_no_port, bool with_lock);
++	struct sock *(*bpf_sk_lookup)(struct net *net, struct bpf_sock_tuple *tuple,
++				      int dif, int sdif, u8 proto, bool *refcounted);
+ };
+ extern const struct ipv6_bpf_stub *ipv6_bpf_stub __read_mostly;
+ 
+diff --git a/include/net/sock.h b/include/net/sock.h
+index 00f7dbc5..fe127313 100755
+--- a/include/net/sock.h
++++ b/include/net/sock.h
+@@ -1746,6 +1746,7 @@ static inline void sock_put(struct sock *sk)
+  * (TCP_TIMEWAIT, TCP_NEW_SYN_RECV, ESTABLISHED...)
+  */
+ void sock_gen_put(struct sock *sk);
++void sock_pfree(struct sk_buff *skb);
+ 
+ int __sk_receive_skb(struct sock *sk, struct sk_buff *skb, const int nested,
+ 		     unsigned int trim_cap, bool refcounted);
+@@ -2473,6 +2474,15 @@ void sock_net_set(struct sock *sk, struct net *net)
+ 	write_pnet(&sk->sk_net, net);
+ }
+ 
++static inline bool skb_sk_is_prefetched(const struct sk_buff *skb)
++{
++#ifdef CONFIG_INET
++	return skb->destructor == sock_pfree;
++#else
++	return false;
++#endif
++}
++
+ static inline struct sock *skb_steal_sock(struct sk_buff *skb)
+ {
+ 	if (skb->sk) {
+diff --git a/include/uapi/linux/bpf.h b/include/uapi/linux/bpf.h
+index 271f9df8..1de8f5d0 100755
+--- a/include/uapi/linux/bpf.h
++++ b/include/uapi/linux/bpf.h
+@@ -103,6 +103,7 @@ enum bpf_cmd {
+ 	BPF_BTF_LOAD,
+ 	BPF_BTF_GET_FD_BY_ID,
+ 	BPF_TASK_FD_QUERY,
++	BPF_MAP_LOOKUP_AND_DELETE_ELEM,
+ };
+ 
+ enum bpf_map_type {
+@@ -2447,6 +2448,29 @@ struct bpf_sock {
+ 	__u32 src_port;		/* Allows 4-byte read.
+ 				 * Stored in host byte order
+ 				 */
++	__be16 dst_port;	/* network byte order */
++	__u16 :16;		/* zero padding */
++	__u32 dst_ip4;
++	__u32 dst_ip6[4];
++	__u32 state;
++	__s32 rx_queue_mapping;
++};
++
++struct bpf_sock_tuple {
++	union {
++		struct {
++			__be32 saddr;
++			__be32 daddr;
++			__be16 sport;
++			__be16 dport;
++		} ipv4;
++		struct {
++			__be32 saddr[4];
++			__be32 daddr[4];
++			__be16 sport;
++			__be16 dport;
++		} ipv6;
++	};
+ };
+ 
+ #define XDP_PACKET_HEADROOM 256
+diff --git a/init/Kconfig b/init/Kconfig
+index 27332aa1..1b54fd63 100755
+--- a/init/Kconfig
++++ b/init/Kconfig
+@@ -1679,6 +1679,12 @@ config BPF_JIT_ALWAYS_ON
+ 	  Enables BPF JIT and removes BPF interpreter to avoid
+ 	  speculative execution of BPF instructions by the interpreter
+ 
++config BPF_UNPRIV_DEFAULT_OFF
++	bool "Keep the bpf() system call privileged"
++	depends on BPF_SYSCALL
++	help
++	  Require CAP_SYS_ADMIN for the bpf() system call from boot.
++
+ config USERFAULTFD
+ 	bool "Enable userfaultfd() system call"
+ 	depends on MMU
+diff --git a/kernel/bpf/bpf_lru_list.c b/kernel/bpf/bpf_lru_list.c
+index e6ef4401..7e666a0a 100644
+--- a/kernel/bpf/bpf_lru_list.c
++++ b/kernel/bpf/bpf_lru_list.c
+@@ -335,12 +335,12 @@ static void bpf_lru_list_pop_free_to_local(struct bpf_lru *lru,
+ 				 list) {
+ 		__bpf_lru_node_move_to_free(l, node, local_free_list(loc_l),
+ 					    BPF_LRU_LOCAL_LIST_T_FREE);
+-		if (++nfree == LOCAL_FREE_TARGET)
++		if (++nfree == lru->target_free)
+ 			break;
+ 	}
+ 
+-	if (nfree < LOCAL_FREE_TARGET)
+-		__bpf_lru_list_shrink(lru, l, LOCAL_FREE_TARGET - nfree,
++	if (nfree < lru->target_free)
++		__bpf_lru_list_shrink(lru, l, lru->target_free - nfree,
+ 				      local_free_list(loc_l),
+ 				      BPF_LRU_LOCAL_LIST_T_FREE);
+ 
+@@ -610,6 +610,13 @@ static void bpf_percpu_lru_populate(struct bpf_lru *lru, void *buf,
+ void bpf_lru_populate(struct bpf_lru *lru, void *buf, u32 node_offset,
+ 		      u32 elem_size, u32 nr_elems)
+ {
++	/* A fixed 128-node refill can drain a small shared map when a
++	 * different CPU needs its first node. Leave at least half of the
++	 * capacity outside per-CPU free batches, while retaining the existing
++	 * upper bound for large maps. The scan budget remains unchanged.
++	 */
++	lru->target_free = clamp_t(u32, nr_elems / (2 * num_possible_cpus()),
++				  1, LOCAL_FREE_TARGET);
+ 	if (lru->percpu)
+ 		bpf_percpu_lru_populate(lru, buf, node_offset, elem_size,
+ 					nr_elems);
+diff --git a/kernel/bpf/bpf_lru_list.h b/kernel/bpf/bpf_lru_list.h
+index 7d4f89b7..799c6722 100644
+--- a/kernel/bpf/bpf_lru_list.h
++++ b/kernel/bpf/bpf_lru_list.h
+@@ -61,6 +61,7 @@ struct bpf_lru {
+ 	void *del_arg;
+ 	unsigned int hash_offset;
+ 	unsigned int nr_scans;
++	unsigned int target_free;
+ 	bool percpu;
+ };
+ 
+diff --git a/kernel/bpf/hashtab.c b/kernel/bpf/hashtab.c
+index 3f3ed33b..b7c61788 100644
+--- a/kernel/bpf/hashtab.c
++++ b/kernel/bpf/hashtab.c
+@@ -1135,6 +1135,39 @@ static int htab_lru_map_delete_elem(struct bpf_map *map, void *key)
+ 	return ret;
+ }
+ 
++/* The bucket lock makes lookup and removal one operation relative to updates
++ * and deletes. Keep the existing LRU lock ordering: return the node only after
++ * dropping the bucket lock, as htab_lru_map_delete_elem() does.
++ */
++static int htab_map_lookup_and_delete_elem(struct bpf_map *map, void *key,
++					 void *value)
++{
++	struct bpf_htab *htab = container_of(map, struct bpf_htab, map);
++	struct htab_elem *l;
++	struct bucket *b;
++	unsigned long flags;
++	u32 hash;
++	int ret = -ENOENT;
++
++	WARN_ON_ONCE(!rcu_read_lock_held());
++	hash = htab_map_hash(key, map->key_size, htab->hashrnd);
++	b = __select_bucket(htab, hash);
++	raw_spin_lock_irqsave(&b->lock, flags);
++	l = lookup_elem_raw(&b->head, hash, key, map->key_size);
++	if (l) {
++		memcpy(value, l->key + round_up(map->key_size, 8),
++		       map->value_size);
++		hlist_nulls_del_rcu(&l->hash_node);
++		if (!htab_is_lru(htab))
++			free_htab_elem(htab, l);
++		ret = 0;
++	}
++	raw_spin_unlock_irqrestore(&b->lock, flags);
++	if (l && htab_is_lru(htab))
++		bpf_lru_push_free(&htab->lru, &l->lru_node);
++	return ret;
++}
++
+ static void delete_all_elements(struct bpf_htab *htab)
+ {
+ 	int i;
+@@ -1199,6 +1232,7 @@ static void htab_map_seq_show_elem(struct bpf_map *map, void *key,
+ }
+ 
+ const struct bpf_map_ops htab_map_ops = {
++	.map_lookup_and_delete_elem = htab_map_lookup_and_delete_elem,
+ 	.map_alloc_check = htab_map_alloc_check,
+ 	.map_alloc = htab_map_alloc,
+ 	.map_free = htab_map_free,
+@@ -1211,6 +1245,7 @@ const struct bpf_map_ops htab_map_ops = {
+ };
+ 
+ const struct bpf_map_ops htab_lru_map_ops = {
++	.map_lookup_and_delete_elem = htab_map_lookup_and_delete_elem,
+ 	.map_alloc_check = htab_map_alloc_check,
+ 	.map_alloc = htab_map_alloc,
+ 	.map_free = htab_map_free,
+diff --git a/kernel/bpf/syscall.c b/kernel/bpf/syscall.c
+index 21a366a6..2da72557 100644
+--- a/kernel/bpf/syscall.c
++++ b/kernel/bpf/syscall.c
+@@ -48,7 +48,8 @@ static DEFINE_SPINLOCK(prog_idr_lock);
+ static DEFINE_IDR(map_idr);
+ static DEFINE_SPINLOCK(map_idr_lock);
+ 
+-int sysctl_unprivileged_bpf_disabled __read_mostly;
++int sysctl_unprivileged_bpf_disabled __read_mostly =
++	IS_ENABLED(CONFIG_BPF_UNPRIV_DEFAULT_OFF);
+ 
+ static const struct bpf_map_ops * const bpf_map_types[] = {
+ #define BPF_PROG_TYPE(_id, _ops)
+@@ -752,6 +753,59 @@ static int map_lookup_elem(union bpf_attr *attr)
+ 	return err;
+ }
+ 
++#define BPF_MAP_LOOKUP_AND_DELETE_ELEM_LAST_FIELD value
++
++static int map_lookup_and_delete_elem(union bpf_attr *attr)
++{
++	void __user *ukey = u64_to_user_ptr(attr->key);
++	void __user *uvalue = u64_to_user_ptr(attr->value);
++	struct bpf_map *map;
++	void *key, *value;
++	struct fd f;
++	int err;
++
++	if (CHECK_ATTR(BPF_MAP_LOOKUP_AND_DELETE_ELEM))
++		return -EINVAL;
++	f = fdget(attr->map_fd);
++	map = __bpf_map_get(f);
++	if (IS_ERR(map))
++		return PTR_ERR(map);
++	if (!(f.file->f_mode & FMODE_CAN_READ) ||
++	    !(f.file->f_mode & FMODE_CAN_WRITE)) {
++		err = -EPERM;
++		goto err_put;
++	}
++	if (!map->ops->map_lookup_and_delete_elem) {
++		err = -EOPNOTSUPP;
++		goto err_put;
++	}
++	key = memdup_user(ukey, map->key_size);
++	if (IS_ERR(key)) {
++		err = PTR_ERR(key);
++		goto err_put;
++	}
++	value = kmalloc(map->value_size, GFP_USER | __GFP_NOWARN);
++	if (!value) {
++		err = -ENOMEM;
++		goto free_key;
++	}
++	preempt_disable();
++	this_cpu_inc(bpf_prog_active);
++	rcu_read_lock();
++	err = map->ops->map_lookup_and_delete_elem(map, key, value);
++	rcu_read_unlock();
++	this_cpu_dec(bpf_prog_active);
++	preempt_enable();
++	if (!err && copy_to_user(uvalue, value, map->value_size))
++		err = -EFAULT;
++	kfree(value);
++free_key:
++	kfree(key);
++err_put:
++	fdput(f);
++	return err;
++}
++
+ static void maybe_wait_bpf_programs(struct bpf_map *map)
+ {
+ 	/* Wait for any running BPF programs to complete so that
+@@ -2411,6 +2465,9 @@ SYSCALL_DEFINE3(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, siz
+ 	case BPF_MAP_DELETE_ELEM:
+ 		err = map_delete_elem(&attr);
+ 		break;
++	case BPF_MAP_LOOKUP_AND_DELETE_ELEM:
++		err = map_lookup_and_delete_elem(&attr);
++		break;
+ 	case BPF_MAP_GET_NEXT_KEY:
+ 		err = map_get_next_key(&attr);
+ 		break;
+diff --git a/kernel/bpf/verifier.c b/kernel/bpf/verifier.c
+index daf0a963..01a55c29 100644
+--- a/kernel/bpf/verifier.c
++++ b/kernel/bpf/verifier.c
+@@ -155,6 +155,7 @@ struct bpf_verifier_stack_elem {
+ };
+ 
+ #define BPF_COMPLEXITY_LIMIT_INSNS	131072
++#define BPF_COMPLEXITY_LIMIT_INSNS_PRIV	1000000
+ #define BPF_COMPLEXITY_LIMIT_STACK	1024
+ #define BPF_COMPLEXITY_LIMIT_STATES	64
+ 
+@@ -188,11 +189,17 @@ struct bpf_call_arg_meta {
+ 	bool pkt_access;
+ 	int regno;
+ 	int access_size;
++	int ref_obj_id;
+ 	u64 msize_max_value;
+ };
+ 
+ static DEFINE_MUTEX(bpf_verifier_lock);
+ 
++static struct bpf_func_state *cur_func(struct bpf_verifier_env *env)
++{
++	return env->cur_state->frame[env->cur_state->curframe];
++}
++
+ void bpf_verifier_vlog(struct bpf_verifier_log *log, const char *fmt,
+ 		       va_list args)
+ {
+@@ -249,6 +256,25 @@ static bool type_is_pkt_pointer(enum bpf_reg_type type)
+ 	       type == PTR_TO_PACKET_META;
+ }
+ 
++static bool type_is_sk_pointer(enum bpf_reg_type type)
++{
++	return type == PTR_TO_SOCKET || type == PTR_TO_SOCK_COMMON;
++}
++
++static bool reg_type_may_be_null(enum bpf_reg_type type)
++{
++	return type == PTR_TO_MAP_VALUE_OR_NULL ||
++	       type == PTR_TO_SOCKET_OR_NULL ||
++	       type == PTR_TO_SOCK_COMMON_OR_NULL;
++}
++
++static bool is_acquire_function(enum bpf_func_id func_id)
++{
++	return func_id == BPF_FUNC_sk_lookup_tcp ||
++	       func_id == BPF_FUNC_sk_lookup_udp ||
++	       func_id == BPF_FUNC_skc_lookup_tcp;
++}
++
+ /* string representation of 'enum bpf_reg_type' */
+ static const char * const reg_type_str[] = {
+ 	[NOT_INIT]		= "?",
+@@ -261,6 +287,10 @@ static const char * const reg_type_str[] = {
+ 	[PTR_TO_PACKET]		= "pkt",
+ 	[PTR_TO_PACKET_META]	= "pkt_meta",
+ 	[PTR_TO_PACKET_END]	= "pkt_end",
++	[PTR_TO_SOCKET] = "sock",
++	[PTR_TO_SOCKET_OR_NULL] = "sock_or_null",
++	[PTR_TO_SOCK_COMMON] = "sock_common",
++	[PTR_TO_SOCK_COMMON_OR_NULL] = "sock_common_or_null",
+ };
+ 
+ static void print_liveness(struct bpf_verifier_env *env,
+@@ -418,10 +448,59 @@ static int realloc_func_state(struct bpf_func_state *state, int size,
+ 	return 0;
+ }
+ 
++static int transfer_reference_state(struct bpf_func_state *dst,
++				    const struct bpf_func_state *src)
++{
++	struct bpf_reference_state *refs = NULL;
++
++	if (src->acquired_refs) {
++		refs = kmemdup(src->refs, src->acquired_refs * sizeof(*refs),
++			       GFP_KERNEL);
++		if (!refs)
++			return -ENOMEM;
++	}
++	kfree(dst->refs);
++	dst->refs = refs;
++	dst->acquired_refs = src->acquired_refs;
++	return 0;
++}
++
++static int acquire_reference_state(struct bpf_verifier_env *env, int insn_idx)
++{
++	struct bpf_func_state *state = cur_func(env);
++	struct bpf_reference_state *refs;
++	int id = ++env->id_gen;
++
++	refs = krealloc(state->refs,
++			(state->acquired_refs + 1) * sizeof(*refs), GFP_KERNEL);
++	if (!refs)
++		return -ENOMEM;
++	state->refs = refs;
++	refs[state->acquired_refs++] = (struct bpf_reference_state) {
++		.id = id,
++		.insn_idx = insn_idx,
++	};
++	return id;
++}
++
++static int release_reference_state(struct bpf_func_state *state, int id)
++{
++	int i;
++
++	for (i = 0; i < state->acquired_refs; i++) {
++		if (state->refs[i].id != id)
++			continue;
++		state->refs[i] = state->refs[--state->acquired_refs];
++		return 0;
++	}
++	return -EINVAL;
++}
++
+ static void free_func_state(struct bpf_func_state *state)
+ {
+ 	if (!state)
+ 		return;
++	kfree(state->refs);
+ 	kfree(state->stack);
+ 	kfree(state);
+ }
+@@ -450,7 +529,10 @@ static int copy_func_state(struct bpf_func_state *dst,
+ 	err = realloc_func_state(dst, src->allocated_stack, false);
+ 	if (err)
+ 		return err;
+-	memcpy(dst, src, offsetof(struct bpf_func_state, allocated_stack));
++	memcpy(dst, src, offsetof(struct bpf_func_state, acquired_refs));
++	err = transfer_reference_state(dst, src);
++	if (err)
++		return err;
+ 	return copy_stack_state(dst, src);
+ }
+ 
+@@ -995,6 +1077,10 @@ static bool is_spillable_regtype(enum bpf_reg_type type)
+ 	switch (type) {
+ 	case PTR_TO_MAP_VALUE:
+ 	case PTR_TO_MAP_VALUE_OR_NULL:
++	case PTR_TO_SOCKET:
++	case PTR_TO_SOCKET_OR_NULL:
++	case PTR_TO_SOCK_COMMON:
++	case PTR_TO_SOCK_COMMON_OR_NULL:
+ 	case PTR_TO_STACK:
+ 	case PTR_TO_CTX:
+ 	case PTR_TO_PACKET:
+@@ -1022,7 +1108,7 @@ static int check_stack_write(struct bpf_verifier_env *env,
+ {
+ 	struct bpf_func_state *cur; /* state of the current function */
+ 	int i, slot = -off - 1, spi = slot / BPF_REG_SIZE, err;
+-	enum bpf_reg_type type;
++	struct bpf_reg_state *reg = NULL;
+ 
+ 	err = realloc_func_state(state, round_up(slot + 1, BPF_REG_SIZE),
+ 				 true);
+@@ -1039,22 +1125,34 @@ static int check_stack_write(struct bpf_verifier_env *env,
+ 	}
+ 
+ 	cur = env->cur_state->frame[env->cur_state->curframe];
+-	if (value_regno >= 0 &&
+-	    is_spillable_regtype((type = cur->regs[value_regno].type))) {
++	if (value_regno >= 0)
++		reg = &cur->regs[value_regno];
+ 
++	/* Preserve the range of a full-width scalar spill. A partial write
++	 * resets the range, but still leaves the other scalar bytes readable.
++	 */
++	if (reg && reg->type == SCALAR_VALUE && size == BPF_REG_SIZE &&
++	    !register_is_null(reg) && env->allow_ptr_leaks &&
++	    (!tnum_is_unknown(reg->var_off) || reg->smin_value != S64_MIN ||
++	     reg->smax_value != S64_MAX || reg->umin_value ||
++	     reg->umax_value != U64_MAX)) {
++		state->stack[spi].spilled_ptr = *reg;
++		state->stack[spi].spilled_ptr.live |= REG_LIVE_WRITTEN;
++		memset(state->stack[spi].slot_type, STACK_SPILL, BPF_REG_SIZE);
++	} else if (reg && is_spillable_regtype(reg->type)) {
+ 		/* register containing pointer is being spilled into stack */
+ 		if (size != BPF_REG_SIZE) {
+ 			verbose(env, "invalid size of register spill\n");
+ 			return -EACCES;
+ 		}
+ 
+-		if (state != cur && type == PTR_TO_STACK) {
++		if (state != cur && reg->type == PTR_TO_STACK) {
+ 			verbose(env, "cannot spill pointers to stack into stack frame of the caller\n");
+ 			return -EINVAL;
+ 		}
+ 
+ 		/* save register state */
+-		state->stack[spi].spilled_ptr = cur->regs[value_regno];
++		state->stack[spi].spilled_ptr = *reg;
+ 		state->stack[spi].spilled_ptr.live |= REG_LIVE_WRITTEN;
+ 
+ 		for (i = 0; i < BPF_REG_SIZE; i++) {
+@@ -1088,6 +1186,9 @@ static int check_stack_write(struct bpf_verifier_env *env,
+ 		u8 type = STACK_MISC;
+ 
+ 		/* regular write of data into stack */
++		if (state->stack[spi].slot_type[0] == STACK_SPILL &&
++		    state->stack[spi].spilled_ptr.type == SCALAR_VALUE)
++			memset(state->stack[spi].slot_type, STACK_MISC, BPF_REG_SIZE);
+ 		state->stack[spi].spilled_ptr = (struct bpf_reg_state) {};
+ 
+ 		/* only mark the slot as written if all 8 bytes were written
+@@ -1186,6 +1287,13 @@ static int check_stack_read(struct bpf_verifier_env *env,
+ 
+ 	if (stype[0] == STACK_SPILL) {
+ 		if (size != BPF_REG_SIZE) {
++			if (reg_state->stack[spi].spilled_ptr.type == SCALAR_VALUE) {
++				if (value_regno >= 0)
++					mark_reg_unknown(env, state->regs, value_regno);
++				mark_stack_slot_read(env, vstate, vstate->parent, spi,
++						     reg_state->frameno);
++				return 0;
++			}
+ 			verbose(env, "invalid size of register spill\n");
+ 			return -EACCES;
+ 		}
+@@ -1766,6 +1874,22 @@ static int check_mem_access(struct bpf_verifier_env *env, int insn_idx, u32 regn
+ 			regs[value_regno].type = reg_type;
+ 		}
+ 
++	} else if (type_is_sk_pointer(reg->type)) {
++		struct bpf_insn_access_aux info = {};
++
++		err = check_ctx_reg(env, reg, regno);
++		if (err)
++			return err;
++#ifdef CONFIG_INET
++		if (!bpf_sock_common_is_valid_access(off, size, t, &info))
++#endif
++		{
++			verbose(env, "invalid socket access off=%d size=%d\n", off, size);
++			return -EACCES;
++		}
++		env->insn_aux_data[insn_idx].ctx_field_size = info.ctx_field_size;
++		if (value_regno >= 0)
++			mark_reg_unknown(env, regs, value_regno);
+ 	} else if (reg->type == PTR_TO_STACK) {
+ 		off += reg->var_off.value;
+ 		err = check_stack_access(env, reg, off, size);
+@@ -1919,6 +2043,14 @@ static int check_stack_boundary(struct bpf_verifier_env *env, int regno,
+ 			*stype = STACK_MISC;
+ 			goto mark;
+ 		}
++		if (*stype == STACK_SPILL &&
++		    state->stack[spi].spilled_ptr.type == SCALAR_VALUE) {
++			/* A helper may overwrite these bytes, invalidating
++			 * the range of the whole scalar.
++			 */
++			memset(state->stack[spi].slot_type, STACK_MISC, BPF_REG_SIZE);
++			goto mark;
++		}
+ err:
+ 		verbose(env, "invalid indirect read from stack off %d+%d size %d\n",
+ 			off, i, access_size);
+@@ -2018,6 +2150,16 @@ static int check_func_arg(struct bpf_verifier_env *env, u32 regno,
+ 		err = check_ctx_reg(env, reg, regno);
+ 		if (err < 0)
+ 			return err;
++	} else if (arg_type == ARG_PTR_TO_SOCK_COMMON) {
++		expected_type = PTR_TO_SOCK_COMMON;
++		if (!type_is_sk_pointer(type))
++			goto err_type;
++		err = check_ctx_reg(env, reg, regno);
++		if (err)
++			return err;
++		if (!reg->ref_obj_id || meta->ref_obj_id)
++			return -EACCES;
++		meta->ref_obj_id = reg->ref_obj_id;
+ 	} else if (arg_type_is_mem_ptr(arg_type)) {
+ 		expected_type = PTR_TO_STACK;
+ 		/* One exception here. In case function allows for NULL to be
+@@ -2341,12 +2483,39 @@ static void clear_all_pkt_pointers(struct bpf_verifier_env *env)
+ 		__clear_all_pkt_pointers(env, vstate->frame[i]);
+ }
+ 
++static int release_reference(struct bpf_verifier_env *env, int ref_obj_id)
++{
++	struct bpf_verifier_state *vstate = env->cur_state;
++	struct bpf_func_state *state;
++	struct bpf_reg_state *reg;
++	int frame, i, err;
++
++	err = release_reference_state(cur_func(env), ref_obj_id);
++	if (err)
++		return err;
++	for (frame = 0; frame <= vstate->curframe; frame++) {
++		state = vstate->frame[frame];
++		for (i = 0; i < MAX_BPF_REG; i++)
++			if (state->regs[i].ref_obj_id == ref_obj_id)
++				mark_reg_not_init(env, state->regs, i);
++		for (i = 0; i < state->allocated_stack / BPF_REG_SIZE; i++) {
++			reg = &state->stack[i].spilled_ptr;
++			if (state->stack[i].slot_type[0] == STACK_SPILL &&
++			    reg->ref_obj_id == ref_obj_id) {
++				__mark_reg_not_init(reg);
++				memset(state->stack[i].slot_type, STACK_INVALID, BPF_REG_SIZE);
++			}
++		}
++	}
++	return 0;
++}
++
+ static int check_func_call(struct bpf_verifier_env *env, struct bpf_insn *insn,
+ 			   int *insn_idx)
+ {
+ 	struct bpf_verifier_state *state = env->cur_state;
+ 	struct bpf_func_state *caller, *callee;
+-	int i, subprog, target_insn;
++	int i, subprog, target_insn, err;
+ 
+ 	if (state->curframe + 1 >= MAX_CALL_FRAMES) {
+ 		verbose(env, "the call stack of %d frames is too deep\n",
+@@ -2388,6 +2557,13 @@ static int check_func_call(struct bpf_verifier_env *env, struct bpf_insn *insn,
+ 	for (i = BPF_REG_1; i <= BPF_REG_5; i++)
+ 		callee->regs[i] = caller->regs[i];
+ 
++	err = transfer_reference_state(callee, caller);
++	if (err) {
++		free_func_state(callee);
++		state->frame[state->curframe + 1] = NULL;
++		return err;
++	}
++
+ 	/* after the call regsiters r0 - r5 were scratched */
+ 	for (i = 0; i < CALLER_SAVED_REGS; i++) {
+ 		mark_reg_not_init(env, caller->regs, caller_saved[i]);
+@@ -2414,6 +2590,7 @@ static int prepare_func_exit(struct bpf_verifier_env *env, int *insn_idx)
+ 	struct bpf_verifier_state *state = env->cur_state;
+ 	struct bpf_func_state *caller, *callee;
+ 	struct bpf_reg_state *r0;
++	int err;
+ 
+ 	callee = state->frame[state->curframe];
+ 	r0 = &callee->regs[BPF_REG_0];
+@@ -2428,8 +2605,11 @@ static int prepare_func_exit(struct bpf_verifier_env *env, int *insn_idx)
+ 		return -EINVAL;
+ 	}
+ 
++	caller = state->frame[state->curframe - 1];
++	err = transfer_reference_state(caller, callee);
++	if (err)
++		return err;
+ 	state->curframe--;
+-	caller = state->frame[state->curframe];
+ 	/* return to the caller whatever r0 had in the callee */
+ 	caller->regs[BPF_REG_0] = *r0;
+ 
+@@ -2512,6 +2692,18 @@ record_func_map(struct bpf_verifier_env *env, struct bpf_call_arg_meta *meta,
+ 	return 0;
+ }
+ 
++static int check_reference_leak(struct bpf_verifier_env *env)
++{
++	struct bpf_func_state *state = cur_func(env);
++	int i;
++
++	for (i = 0; i < state->acquired_refs; i++) {
++		verbose(env, "Unreleased reference id=%d alloc_insn=%d\n",
++			state->refs[i].id, state->refs[i].insn_idx);
++	}
++	return state->acquired_refs ? -EINVAL : 0;
++}
++
+ static int check_helper_call(struct bpf_verifier_env *env, int func_id, int insn_idx)
+ {
+ 	const struct bpf_func_proto *fn = NULL;
+@@ -2601,6 +2793,16 @@ static int check_helper_call(struct bpf_verifier_env *env, int func_id, int insn
+ 		return -EINVAL;
+ 	}
+ 
++	if (func_id == BPF_FUNC_tail_call) {
++		err = check_reference_leak(env);
++		if (err)
++			return err;
++	} else if (func_id == BPF_FUNC_sk_release) {
++		err = release_reference(env, meta.ref_obj_id);
++		if (err)
++			return err;
++	}
++
+ 	/* reset caller saved regs */
+ 	for (i = 0; i < CALLER_SAVED_REGS; i++) {
+ 		mark_reg_not_init(env, regs, caller_saved[i]);
+@@ -2632,12 +2834,26 @@ static int check_helper_call(struct bpf_verifier_env *env, int func_id, int insn
+ 		}
+ 		regs[BPF_REG_0].map_ptr = meta.map_ptr;
+ 		regs[BPF_REG_0].id = ++env->id_gen;
++	} else if (fn->ret_type == RET_PTR_TO_SOCKET_OR_NULL ||
++		   fn->ret_type == RET_PTR_TO_SOCK_COMMON_OR_NULL) {
++		mark_reg_known_zero(env, regs, BPF_REG_0);
++		regs[BPF_REG_0].type = fn->ret_type == RET_PTR_TO_SOCKET_OR_NULL ?
++			PTR_TO_SOCKET_OR_NULL : PTR_TO_SOCK_COMMON_OR_NULL;
+ 	} else {
+ 		verbose(env, "unknown return type %d of func %s#%d\n",
+ 			fn->ret_type, func_id_name(func_id), func_id);
+ 		return -EINVAL;
+ 	}
+ 
++	if (is_acquire_function(func_id)) {
++		int id = acquire_reference_state(env, insn_idx);
++
++		if (id < 0)
++			return id;
++		regs[BPF_REG_0].id = id;
++		regs[BPF_REG_0].ref_obj_id = id;
++	}
++
+ 	err = do_refine_retval_range(env, regs, fn->ret_type, func_id, &meta);
+ 	if (err)
+ 		return err;
+@@ -2884,6 +3100,12 @@ static int adjust_ptr_min_max_vals(struct bpf_verifier_env *env,
+ 		return -EACCES;
+ 	}
+ 
++	if (type_is_sk_pointer(ptr_reg->type) ||
++	    ptr_reg->type == PTR_TO_SOCKET_OR_NULL ||
++	    ptr_reg->type == PTR_TO_SOCK_COMMON_OR_NULL) {
++		verbose(env, "R%d socket pointer arithmetic prohibited\n", dst);
++		return -EACCES;
++	}
+ 	if (ptr_reg->type == PTR_TO_MAP_VALUE_OR_NULL) {
+ 		verbose(env, "R%d pointer arithmetic on PTR_TO_MAP_VALUE_OR_NULL prohibited, null-check it first\n",
+ 			dst);
+@@ -3963,59 +4185,47 @@ static void reg_combine_min_max(struct bpf_reg_state *true_src,
+ 	}
+ }
+ 
+-static void mark_map_reg(struct bpf_reg_state *regs, u32 regno, u32 id,
+-			 bool is_null)
++static void mark_ptr_or_null_reg(struct bpf_reg_state *reg, u32 id,
++				 bool is_null)
+ {
+-	struct bpf_reg_state *reg = &regs[regno];
+-
+-	if (reg->type == PTR_TO_MAP_VALUE_OR_NULL && reg->id == id) {
+-		/* Old offset (both fixed and variable parts) should
+-		 * have been known-zero, because we don't allow pointer
+-		 * arithmetic on pointers that might be NULL.
+-		 */
+-		if (WARN_ON_ONCE(reg->smin_value || reg->smax_value ||
+-				 !tnum_equals_const(reg->var_off, 0) ||
+-				 reg->off)) {
+-			__mark_reg_known_zero(reg);
+-			reg->off = 0;
+-		}
+-		if (is_null) {
+-			reg->type = SCALAR_VALUE;
+-		} else if (reg->map_ptr->inner_map_meta) {
+-			reg->type = CONST_PTR_TO_MAP;
+-			reg->map_ptr = reg->map_ptr->inner_map_meta;
+-		} else {
+-			reg->type = PTR_TO_MAP_VALUE;
+-		}
+-		/* We don't need id from this point onwards anymore, thus we
+-		 * should better reset it, so that state pruning has chances
+-		 * to take effect.
+-		 */
+-		reg->id = 0;
++	if (!reg_type_may_be_null(reg->type) || reg->id != id)
++		return;
++	if (WARN_ON_ONCE(reg->smin_value || reg->smax_value ||
++			 !tnum_equals_const(reg->var_off, 0) || reg->off))
++		return;
++	if (is_null) {
++		reg->type = SCALAR_VALUE;
++		reg->ref_obj_id = 0;
++	} else if (reg->type == PTR_TO_SOCKET_OR_NULL) {
++		reg->type = PTR_TO_SOCKET;
++	} else if (reg->type == PTR_TO_SOCK_COMMON_OR_NULL) {
++		reg->type = PTR_TO_SOCK_COMMON;
++	} else if (reg->map_ptr->inner_map_meta) {
++		reg->type = CONST_PTR_TO_MAP;
++		reg->map_ptr = reg->map_ptr->inner_map_meta;
++	} else {
++		reg->type = PTR_TO_MAP_VALUE;
+ 	}
++	reg->id = 0;
+ }
+ 
+-/* The logic is similar to find_good_pkt_pointers(), both could eventually
+- * be folded together at some point.
+- */
+-static void mark_map_regs(struct bpf_verifier_state *vstate, u32 regno,
+-			  bool is_null)
++static void mark_ptr_or_null_regs(struct bpf_verifier_state *vstate, u32 regno,
++				  bool is_null)
+ {
+ 	struct bpf_func_state *state = vstate->frame[vstate->curframe];
+-	struct bpf_reg_state *regs = state->regs;
+-	u32 id = regs[regno].id;
+-	int i, j;
+-
+-	for (i = 0; i < MAX_BPF_REG; i++)
+-		mark_map_reg(regs, i, id, is_null);
++	struct bpf_reg_state *reg = &state->regs[regno];
++	u32 ref_obj_id = reg->ref_obj_id, id = reg->id;
++	int frame, i;
+ 
+-	for (j = 0; j <= vstate->curframe; j++) {
+-		state = vstate->frame[j];
+-		for (i = 0; i < state->allocated_stack / BPF_REG_SIZE; i++) {
+-			if (state->stack[i].slot_type[0] != STACK_SPILL)
+-				continue;
+-			mark_map_reg(&state->stack[i].spilled_ptr, 0, id, is_null);
+-		}
++	if (ref_obj_id && ref_obj_id == id && is_null)
++		WARN_ON_ONCE(release_reference_state(state, id));
++	for (frame = 0; frame <= vstate->curframe; frame++) {
++		state = vstate->frame[frame];
++		for (i = 0; i < MAX_BPF_REG; i++)
++			mark_ptr_or_null_reg(&state->regs[i], id, is_null);
++		for (i = 0; i < state->allocated_stack / BPF_REG_SIZE; i++)
++			if (state->stack[i].slot_type[0] == STACK_SPILL)
++				mark_ptr_or_null_reg(&state->stack[i].spilled_ptr, id, is_null);
+ 	}
+ }
+ 
+@@ -4160,6 +4370,9 @@ static int check_cond_jmp_op(struct bpf_verifier_env *env,
+ 	if (BPF_SRC(insn->code) == BPF_K) {
+ 		int pred = is_branch_taken(dst_reg, insn->imm, opcode);
+ 
++		if (insn->imm == 0 && type_is_sk_pointer(dst_reg->type) &&
++		    (opcode == BPF_JEQ || opcode == BPF_JNE))
++			pred = opcode == BPF_JNE;
+ 		if (pred == 1) {
+ 			 /* only follow the goto, ignore fall-through */
+ 			*insn_idx += insn->off;
+@@ -4211,12 +4424,12 @@ static int check_cond_jmp_op(struct bpf_verifier_env *env,
+ 	/* detect if R == 0 where R is returned from bpf_map_lookup_elem() */
+ 	if (BPF_SRC(insn->code) == BPF_K &&
+ 	    insn->imm == 0 && (opcode == BPF_JEQ || opcode == BPF_JNE) &&
+-	    dst_reg->type == PTR_TO_MAP_VALUE_OR_NULL) {
++	    reg_type_may_be_null(dst_reg->type)) {
+ 		/* Mark all identical map registers in each branch as either
+ 		 * safe or unknown depending R == 0 or R != 0 conditional.
+ 		 */
+-		mark_map_regs(this_branch, insn->dst_reg, opcode == BPF_JNE);
+-		mark_map_regs(other_branch, insn->dst_reg, opcode == BPF_JEQ);
++		mark_ptr_or_null_regs(this_branch, insn->dst_reg, opcode == BPF_JNE);
++		mark_ptr_or_null_regs(other_branch, insn->dst_reg, opcode == BPF_JEQ);
+ 	} else if (!try_match_pkt_pointers(insn, dst_reg, &regs[insn->src_reg],
+ 					   this_branch, other_branch) &&
+ 		   is_pointer_value(env, insn->dst_reg)) {
+@@ -4306,6 +4519,10 @@ static int check_ld_abs(struct bpf_verifier_env *env, struct bpf_insn *insn)
+ 	u8 mode = BPF_MODE(insn->code);
+ 	int i, err;
+ 
++	err = check_reference_leak(env);
++	if (err)
++		return err;
++
+ 	if (!may_access_skb(env->prog->type)) {
+ 		verbose(env, "BPF_LD_[ABS|IND] instructions not allowed for this program type\n");
+ 		return -EINVAL;
+@@ -4870,6 +5087,11 @@ static bool func_states_equal(struct bpf_func_state *old,
+ 	bool ret = false;
+ 	int i;
+ 
++	if (old->acquired_refs != cur->acquired_refs ||
++	    (old->acquired_refs && memcmp(old->refs, cur->refs,
++					 sizeof(*old->refs) * old->acquired_refs)))
++		return false;
++
+ 	idmap = kcalloc(ID_MAP_SIZE, sizeof(struct idpair), GFP_KERNEL);
+ 	/* If we failed to allocate the idmap, just say it's not safe */
+ 	if (!idmap)
+@@ -5048,6 +5270,8 @@ static int do_check(struct bpf_verifier_env *env)
+ 	struct bpf_reg_state *regs;
+ 	int insn_cnt = env->prog->len, i;
+ 	int insn_processed = 0;
++	int insn_limit = env->allow_ptr_leaks ? BPF_COMPLEXITY_LIMIT_INSNS_PRIV :
++					       BPF_COMPLEXITY_LIMIT_INSNS;
+ 	bool do_print_state = false;
+ 
+ 	state = kzalloc(sizeof(struct bpf_verifier_state), GFP_KERNEL);
+@@ -5080,7 +5304,7 @@ static int do_check(struct bpf_verifier_env *env)
+ 		insn = &insns[env->insn_idx];
+ 		class = BPF_CLASS(insn->code);
+ 
+-		if (++insn_processed > BPF_COMPLEXITY_LIMIT_INSNS) {
++		if (++insn_processed > insn_limit) {
+ 			verbose(env,
+ 				"BPF program is too large. Processed %d insn\n",
+ 				insn_processed);
+@@ -5183,7 +5407,9 @@ static int do_check(struct bpf_verifier_env *env)
+ 
+ 			} else if (src_reg_type != *prev_src_type &&
+ 				   (src_reg_type == PTR_TO_CTX ||
+-				    *prev_src_type == PTR_TO_CTX)) {
++				    *prev_src_type == PTR_TO_CTX ||
++				    type_is_sk_pointer(src_reg_type) ||
++				    type_is_sk_pointer(*prev_src_type))) {
+ 				/* ABuser program is trying to use the same insn
+ 				 * dst_reg = *(u32*) (src_reg + off)
+ 				 * with different pointer types:
+@@ -5230,7 +5456,9 @@ static int do_check(struct bpf_verifier_env *env)
+ 				*prev_dst_type = dst_reg_type;
+ 			} else if (dst_reg_type != *prev_dst_type &&
+ 				   (dst_reg_type == PTR_TO_CTX ||
+-				    *prev_dst_type == PTR_TO_CTX)) {
++				    *prev_dst_type == PTR_TO_CTX ||
++				    type_is_sk_pointer(dst_reg_type) ||
++				    type_is_sk_pointer(*prev_dst_type))) {
+ 				verbose(env, "same insn cannot be used with different pointers\n");
+ 				return -EINVAL;
+ 			}
+@@ -5300,6 +5528,12 @@ static int do_check(struct bpf_verifier_env *env)
+ 					return -EINVAL;
+ 				}
+ 
++				if (!state->curframe) {
++					err = check_reference_leak(env);
++					if (err)
++						return err;
++				}
++
+ 				if (state->curframe) {
+ 					/* exit from nested function */
+ 					env->prev_insn_idx = env->insn_idx;
+@@ -5372,7 +5606,7 @@ static int do_check(struct bpf_verifier_env *env)
+ 	}
+ 
+ 	verbose(env, "processed %d insns (limit %d), stack depth ",
+-		insn_processed, BPF_COMPLEXITY_LIMIT_INSNS);
++		insn_processed, insn_limit);
+ 	for (i = 0; i < env->subprog_cnt; i++) {
+ 		u32 depth = env->subprog_info[i].stack_depth;
+ 
+@@ -5678,12 +5912,15 @@ static int convert_ctx_accesses(struct bpf_verifier_env *env)
+ 		}
+ 	}
+ 
+-	if (!ops->convert_ctx_access || bpf_prog_is_dev_bound(env->prog->aux))
++	if (bpf_prog_is_dev_bound(env->prog->aux))
+ 		return 0;
+ 
+ 	insn = env->prog->insnsi + delta;
+ 
+ 	for (i = 0; i < insn_cnt; i++, insn++) {
++		u32 (*convert)(enum bpf_access_type, const struct bpf_insn *,
++			       struct bpf_insn *, struct bpf_prog *, u32 *);
++
+ 		if (insn->code == (BPF_LDX | BPF_MEM | BPF_B) ||
+ 		    insn->code == (BPF_LDX | BPF_MEM | BPF_H) ||
+ 		    insn->code == (BPF_LDX | BPF_MEM | BPF_W) ||
+@@ -5725,7 +5962,16 @@ static int convert_ctx_accesses(struct bpf_verifier_env *env)
+ 			continue;
+ 		}
+ 
+-		if (env->insn_aux_data[i + delta].ptr_type != PTR_TO_CTX)
++		if (env->insn_aux_data[i + delta].ptr_type == PTR_TO_CTX) {
++			convert = ops->convert_ctx_access;
++#ifdef CONFIG_INET
++		} else if (type_is_sk_pointer(env->insn_aux_data[i + delta].ptr_type)) {
++			convert = bpf_sock_convert_ctx_access;
++#endif
++		} else {
++			continue;
++		}
++		if (!convert)
+ 			continue;
+ 
+ 		ctx_field_size = env->insn_aux_data[i + delta].ctx_field_size;
+@@ -5758,7 +6004,7 @@ static int convert_ctx_accesses(struct bpf_verifier_env *env)
+ 		}
+ 
+ 		target_size = 0;
+-		cnt = ops->convert_ctx_access(type, insn, insn_buf, env->prog,
++		cnt = convert(type, insn, insn_buf, env->prog,
+ 					      &target_size);
+ 		if (cnt == 0 || cnt >= ARRAY_SIZE(insn_buf) ||
+ 		    (ctx_field_size && !target_size)) {
+diff --git a/net/core/filter.c b/net/core/filter.c
+index 5e75bdff..7bea938d 100755
+--- a/net/core/filter.c
++++ b/net/core/filter.c
+@@ -57,6 +57,9 @@
+ #include <net/sock_reuseport.h>
+ #include <net/busy_poll.h>
+ #include <net/tcp.h>
++#include <net/udp.h>
++#include <net/l3mdev.h>
++#include <net/addrconf.h>
+ #include <net/xfrm.h>
+ #include <linux/bpf_trace.h>
+ #include <net/xdp_sock.h>
+@@ -4925,10 +4928,237 @@ cg_skb_func_proto(enum bpf_func_id func_id, const struct bpf_prog *prog)
+ 	}
+ }
+ 
++/* Take a real reference for each returned socket, matching the native
++ * 4.19 skb_steal_sock() receive path.
++ */
++#ifdef CONFIG_INET
++static struct sock *bpf_sk_lookup_core(struct sk_buff *skb,
++				     struct bpf_sock_tuple *tuple, u32 len,
++				     u8 proto, u64 netns_id, u64 flags)
++{
++	struct net *caller_net, *net;
++	struct sock *sk = NULL;
++	bool refcounted = false;
++	int ifindex, sdif = 0;
++
++	if ((len != sizeof(tuple->ipv4) && len != sizeof(tuple->ipv6)) ||
++	    flags || !((s32)netns_id < 0 || netns_id <= S32_MAX))
++		return NULL;
++	if (skb->dev) {
++		caller_net = dev_net(skb->dev);
++		ifindex = skb->dev->ifindex;
++		sdif = l3mdev_master_ifindex_rcu(skb->dev);
++	} else if (skb->sk) {
++		caller_net = sock_net(skb->sk);
++		ifindex = 0;
++	} else {
++		return NULL;
++	}
++	if ((s32)netns_id < 0)
++		net = caller_net;
++	else {
++		net = get_net_ns_by_id(caller_net, netns_id);
++		if (!net)
++			return NULL;
++	}
++
++	if (len == sizeof(tuple->ipv4)) {
++		if (proto == IPPROTO_TCP)
++			sk = __inet_lookup(net, &tcp_hashinfo, NULL, 0,
++					   tuple->ipv4.saddr, tuple->ipv4.sport,
++					   tuple->ipv4.daddr, tuple->ipv4.dport,
++					   ifindex, sdif, &refcounted);
++		else
++			sk = __udp4_lib_lookup(net, tuple->ipv4.saddr,
++					       tuple->ipv4.sport, tuple->ipv4.daddr,
++					       tuple->ipv4.dport, ifindex,
++					       sdif, &udp_table, NULL);
++#if IS_ENABLED(CONFIG_IPV6)
++	} else if (ipv6_bpf_stub && ipv6_bpf_stub->bpf_sk_lookup) {
++		sk = ipv6_bpf_stub->bpf_sk_lookup(net, tuple, ifindex, sdif, proto,
++					    &refcounted);
++#endif
++	}
++	if (sk && !refcounted && !refcount_inc_not_zero(&sk->sk_refcnt))
++		sk = NULL;
++	if ((s32)netns_id >= 0)
++		put_net(net);
++	return sk;
++}
++
++BPF_CALL_5(bpf_skc_lookup_tcp, struct sk_buff *, skb,
++	   struct bpf_sock_tuple *, tuple, u32, len, u64, netns_id, u64, flags)
++{
++	return (unsigned long)bpf_sk_lookup_core(skb, tuple, len, IPPROTO_TCP,
++					       netns_id, flags);
++}
++
++static const struct bpf_func_proto bpf_skc_lookup_tcp_proto = {
++	.func = bpf_skc_lookup_tcp,
++	.gpl_only = false,
++	.pkt_access = true,
++	.ret_type = RET_PTR_TO_SOCK_COMMON_OR_NULL,
++	.arg1_type = ARG_PTR_TO_CTX,
++	.arg2_type = ARG_PTR_TO_MEM,
++	.arg3_type = ARG_CONST_SIZE,
++	.arg4_type = ARG_ANYTHING,
++	.arg5_type = ARG_ANYTHING,
++};
++
++BPF_CALL_5(bpf_sk_lookup_tcp, struct sk_buff *, skb,
++	   struct bpf_sock_tuple *, tuple, u32, len, u64, netns_id, u64, flags)
++{
++	struct sock *sk = bpf_sk_lookup_core(skb, tuple, len, IPPROTO_TCP,
++					     netns_id, flags);
++
++	/* Transfer a request socket's reference to its full listener. */
++	if (sk && sk->sk_state == TCP_NEW_SYN_RECV) {
++		struct sock *listener = sk_to_full_sk(sk);
++
++		if (!refcount_inc_not_zero(&listener->sk_refcnt))
++			listener = NULL;
++		sock_gen_put(sk);
++		sk = listener;
++	}
++	if (sk && !sk_fullsock(sk)) {
++		sock_gen_put(sk);
++		sk = NULL;
++	}
++	return (unsigned long)sk;
++}
++
++static const struct bpf_func_proto bpf_sk_lookup_tcp_proto = {
++	.func = bpf_sk_lookup_tcp,
++	.gpl_only = false,
++	.pkt_access = true,
++	.ret_type = RET_PTR_TO_SOCKET_OR_NULL,
++	.arg1_type = ARG_PTR_TO_CTX,
++	.arg2_type = ARG_PTR_TO_MEM,
++	.arg3_type = ARG_CONST_SIZE,
++	.arg4_type = ARG_ANYTHING,
++	.arg5_type = ARG_ANYTHING,
++};
++
++BPF_CALL_5(bpf_sk_lookup_udp, struct sk_buff *, skb,
++	   struct bpf_sock_tuple *, tuple, u32, len, u64, netns_id, u64, flags)
++{
++	return (unsigned long)bpf_sk_lookup_core(skb, tuple, len, IPPROTO_UDP,
++					       netns_id, flags);
++}
++
++static const struct bpf_func_proto bpf_sk_lookup_udp_proto = {
++	.func = bpf_sk_lookup_udp,
++	.gpl_only = false,
++	.pkt_access = true,
++	.ret_type = RET_PTR_TO_SOCKET_OR_NULL,
++	.arg1_type = ARG_PTR_TO_CTX,
++	.arg2_type = ARG_PTR_TO_MEM,
++	.arg3_type = ARG_CONST_SIZE,
++	.arg4_type = ARG_ANYTHING,
++	.arg5_type = ARG_ANYTHING,
++};
++
++BPF_CALL_1(bpf_sk_release, struct sock *, sk)
++{
++	sock_gen_put(sk);
++	return 0;
++}
++
++static const struct bpf_func_proto bpf_sk_release_proto = {
++	.func = bpf_sk_release,
++	.gpl_only = false,
++	.ret_type = RET_INTEGER,
++	.arg1_type = ARG_PTR_TO_SOCK_COMMON,
++};
++
++BPF_CALL_3(bpf_sk_assign, struct sk_buff *, skb, struct sock *, sk, u64, flags)
++{
++	if (!sk || flags)
++		return -EINVAL;
++	if (!skb_at_tc_ingress(skb))
++		return -EOPNOTSUPP;
++	if (unlikely(!skb->dev || dev_net(skb->dev) != sock_net(sk)))
++		return -ENETUNREACH;
++	if (unlikely(sk_fullsock(sk) && sk->sk_reuseport))
++		return -ESOCKTNOSUPPORT;
++	if (unlikely(!refcount_inc_not_zero(&sk->sk_refcnt)))
++		return -ENOENT;
++
++	skb_orphan(skb);
++	skb->sk = sk;
++	skb->destructor = sock_pfree;
++	return 0;
++}
++
++static const struct bpf_func_proto bpf_sk_assign_proto = {
++	.func = bpf_sk_assign,
++	.gpl_only = false,
++	.ret_type = RET_INTEGER,
++	.arg1_type = ARG_PTR_TO_CTX,
++	.arg2_type = ARG_PTR_TO_SOCK_COMMON,
++	.arg3_type = ARG_ANYTHING,
++};
++
++/* This bounded backport exposes only the two common fields needed by
++ * Mihomo. Full-socket-only fields and all writes remain rejected.
++ */
++bool bpf_sock_common_is_valid_access(int off, int size,
++				     enum bpf_access_type type,
++				     struct bpf_insn_access_aux *info)
++{
++	if (type != BPF_READ || size != sizeof(__u32))
++		return false;
++	switch (off) {
++	case offsetof(struct bpf_sock, family):
++	case offsetof(struct bpf_sock, state):
++		bpf_ctx_record_field_size(info, sizeof(__u32));
++		return true;
++	default:
++		return false;
++	}
++}
++
++u32 bpf_sock_convert_ctx_access(enum bpf_access_type type,
++			       const struct bpf_insn *si,
++			       struct bpf_insn *insn_buf,
++			       struct bpf_prog *prog, u32 *target_size)
++{
++	struct bpf_insn *insn = insn_buf;
++
++	switch (si->off) {
++	case offsetof(struct bpf_sock, family):
++		*insn++ = BPF_LDX_MEM(BPF_H, si->dst_reg, si->src_reg,
++				      bpf_target_off(struct sock_common, skc_family,
++						     FIELD_SIZEOF(struct sock_common, skc_family),
++						     target_size));
++		break;
++	case offsetof(struct bpf_sock, state):
++		*insn++ = BPF_LDX_MEM(BPF_B, si->dst_reg, si->src_reg,
++				      bpf_target_off(struct sock_common, skc_state,
++						     FIELD_SIZEOF(struct sock_common, skc_state),
++						     target_size));
++		break;
++	}
++	return insn - insn_buf;
++}
++#endif /* CONFIG_INET */
++
+ static const struct bpf_func_proto *
+ tc_cls_act_func_proto(enum bpf_func_id func_id, const struct bpf_prog *prog)
+ {
+ 	switch (func_id) {
++#ifdef CONFIG_INET
++	case BPF_FUNC_skc_lookup_tcp:
++		return &bpf_skc_lookup_tcp_proto;
++	case BPF_FUNC_sk_lookup_tcp:
++		return &bpf_sk_lookup_tcp_proto;
++	case BPF_FUNC_sk_lookup_udp:
++		return &bpf_sk_lookup_udp_proto;
++	case BPF_FUNC_sk_assign:
++		return &bpf_sk_assign_proto;
++	case BPF_FUNC_sk_release:
++		return &bpf_sk_release_proto;
++#endif
+ 	case BPF_FUNC_skb_store_bytes:
+ 		return &bpf_skb_store_bytes_proto;
+ 	case BPF_FUNC_skb_load_bytes:
+diff --git a/net/ipv4/inet_hashtables.c b/net/ipv4/inet_hashtables.c
+index 3a5f12f0..e715af83 100644
+--- a/net/ipv4/inet_hashtables.c
++++ b/net/ipv4/inet_hashtables.c
+@@ -383,6 +383,13 @@ void sock_gen_put(struct sock *sk)
+ }
+ EXPORT_SYMBOL_GPL(sock_gen_put);
+ 
++/* TC assignment owns a socket reference, like early demux. */
++void sock_pfree(struct sk_buff *skb)
++{
++	sock_gen_put(skb->sk);
++}
++EXPORT_SYMBOL(sock_pfree);
++
+ void sock_edemux(struct sk_buff *skb)
+ {
+ 	sock_gen_put(skb->sk);
+diff --git a/net/ipv4/ip_input.c b/net/ipv4/ip_input.c
+index 5866221f..be4d8755 100644
+--- a/net/ipv4/ip_input.c
++++ b/net/ipv4/ip_input.c
+@@ -495,7 +495,8 @@ static struct sk_buff *ip_rcv_core(struct sk_buff *skb, struct net *net)
+ 	IPCB(skb)->iif = skb->skb_iif;
+ 
+ 	/* Must drop socket now because of tproxy. */
+-	skb_orphan(skb);
++	if (!skb_sk_is_prefetched(skb))
++		skb_orphan(skb);
+ 
+ 	return skb;
+ 
+diff --git a/net/ipv6/af_inet6.c b/net/ipv6/af_inet6.c
+index c4594d92..94dd57a2 100644
+--- a/net/ipv6/af_inet6.c
++++ b/net/ipv6/af_inet6.c
+@@ -56,6 +56,8 @@
+ #include <net/transp_v6.h>
+ #include <net/ip6_route.h>
+ #include <net/addrconf.h>
++#include <net/inet6_hashtables.h>
++#include <linux/bpf.h>
+ #include <net/ndisc.h>
+ #ifdef CONFIG_IPV6_TUNNEL
+ #include <net/ip6_tunnel.h>
+@@ -917,6 +919,23 @@ static struct pernet_operations inet6_net_ops = {
+ 	.exit = inet6_net_exit,
+ };
+ 
++static struct sock *bpf_sk_lookup_v6(struct net *net,
++				     struct bpf_sock_tuple *tuple, int dif, int sdif,
++				     u8 proto, bool *refcounted)
++{
++	const struct in6_addr *src = (const void *)tuple->ipv6.saddr;
++	const struct in6_addr *dst = (const void *)tuple->ipv6.daddr;
++
++	if (proto == IPPROTO_TCP)
++		return __inet6_lookup(net, &tcp_hashinfo, NULL, 0,
++				      src, tuple->ipv6.sport,
++			      dst, ntohs(tuple->ipv6.dport), dif, sdif,
++				      refcounted);
++	*refcounted = false;
++	return __udp6_lib_lookup(net, src, tuple->ipv6.sport,
++				 dst, tuple->ipv6.dport, dif, sdif, &udp_table, NULL);
++}
++
+ static const struct ipv6_stub ipv6_stub_impl = {
+ 	.ipv6_sock_mc_join = ipv6_sock_mc_join,
+ 	.ipv6_sock_mc_drop = ipv6_sock_mc_drop,
+@@ -933,6 +952,7 @@ static const struct ipv6_stub ipv6_stub_impl = {
+ 
+ static const struct ipv6_bpf_stub ipv6_bpf_stub_impl = {
+ 	.inet6_bind = __inet6_bind,
++	.bpf_sk_lookup = bpf_sk_lookup_v6,
+ };
+ 
+ static int __init inet6_init(void)
+diff --git a/net/ipv6/ip6_input.c b/net/ipv6/ip6_input.c
+index a925d821..a35d767e 100644
+--- a/net/ipv6/ip6_input.c
++++ b/net/ipv6/ip6_input.c
+@@ -262,7 +262,8 @@ static struct sk_buff *ip6_rcv_core(struct sk_buff *skb, struct net_device *dev,
+ 	rcu_read_unlock();
+ 
+ 	/* Must drop socket now because of tproxy. */
+-	skb_orphan(skb);
++	if (!skb_sk_is_prefetched(skb))
++		skb_orphan(skb);
+ 
+ 	return skb;
+ err:

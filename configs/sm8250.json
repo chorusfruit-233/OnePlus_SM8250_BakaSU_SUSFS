@@ -1,9 +1,15 @@
 {
   "kernel": {
-    "repository": "https://github.com/toraidl/android_kernel_oneplus_sm8250.git",
-    "ref": "bpf-5.15-backport",
-    "commit": "302ad90819725ae7040524e75c293b493b4b751c",
+    "repository": "https://github.com/OnePlusOSS/android_kernel_oneplus_sm8250.git",
+    "ref": "oneplus/sm8250_u_14.0.0_op8t",
+    "commit": "67044c3ea013a5cc5256e1d2276e20f9696cb034",
+    "firmware": "KB2000_14.0.0.200(CN01)",
     "defconfig": "vendor/kona-perf_defconfig"
+  },
+  "kernel_modules": {
+    "repository": "https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8250.git",
+    "ref": "oneplus/sm8250_u_14.0.0_op8t",
+    "commit": "9a872cb6843aedc3255511a6c60711d129adee85"
   },
   "bakasu": {
     "repository": "https://github.com/Baka-SU/BakaSU.git",
@@ -47,6 +53,12 @@
     "series": "kernel-4.19-series",
     "patch": "droidspaces-4.19.patch",
     "systemd_versions": "258-262"
+  },
+  "mihomo": {
+    "repository": "https://github.com/liuran001/mihomo.git",
+    "commit": "574c6db4a5dbbb16a262ce382c78fce7d5c5a780",
+    "config": "configs/mihomo-4.19.config",
+    "patch": "mihomo-4.19.patch"
   },
   "clang": {
     "repository": "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86",
