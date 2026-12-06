@@ -1068,6 +1068,44 @@ index daf0a963..01a55c29 100644
  					      &target_size);
  		if (cnt == 0 || cnt >= ARRAY_SIZE(insn_buf) ||
  		    (ctx_field_size && !target_size)) {
+diff --git a/net/bpf/test_run.c b/net/bpf/test_run.c
+index f4078830..9fc47f70 100644
+--- a/net/bpf/test_run.c
++++ b/net/bpf/test_run.c
+@@ -63,18 +63,21 @@ static int bpf_test_finish(const union bpf_attr *kattr,
+ 			   u32 size, u32 retval, u32 duration)
+ {
+ 	void __user *data_out = u64_to_user_ptr(kattr->test.data_out);
+-	int err = -EFAULT;
+-
+-	if (data_out && copy_to_user(data_out, data, size))
+-		goto out;
+-	if (copy_to_user(&uattr->test.data_size_out, &size, sizeof(size)))
+-		goto out;
+-	if (copy_to_user(&uattr->test.retval, &retval, sizeof(retval)))
+-		goto out;
+-	if (copy_to_user(&uattr->test.duration, &duration, sizeof(duration)))
+-		goto out;
+-	err = 0;
+-out:
++	u32 copy_size = size;
++	int err = 0;
++
++	/* Retain the legacy meaning of a zero size for old callers. */
++	if (data_out && kattr->test.data_size_out &&
++	    copy_size > kattr->test.data_size_out) {
++		copy_size = kattr->test.data_size_out;
++		err = -ENOSPC;
++	}
++	if (data_out && copy_to_user(data_out, data, copy_size))
++		return -EFAULT;
++	if (copy_to_user(&uattr->test.data_size_out, &size, sizeof(size)) ||
++	    copy_to_user(&uattr->test.retval, &retval, sizeof(retval)) ||
++	    copy_to_user(&uattr->test.duration, &duration, sizeof(duration)))
++		return -EFAULT;
+ 	return err;
+ }
+ 
 diff --git a/net/core/filter.c b/net/core/filter.c
 index 5e75bdff..7bea938d 100755
 --- a/net/core/filter.c
