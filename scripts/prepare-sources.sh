@@ -52,6 +52,8 @@ commit_adaptation() {
 
 fetch_source kernel "$kernel" shallow
 fetch_source kernel_modules "$work/official-modules" shallow
+apply_patch "$work/official-modules" oneplus-modules-4.19.patch
+commit_adaptation "$work/official-modules" 'Adapt OnePlus vendor driver prototypes' .
 # OnePlus publishes the two halves of this kernel with Android tree paths.
 ln -s official-modules/vendor "$work/vendor"
 cp -a "$work/official-modules/kernel/msm-4.19/techpack/." "$kernel/techpack/"
@@ -83,8 +85,9 @@ commit_adaptation "$kernel" 'Integrate the SM8250 kernel components' .
 
 jq -n \
     --arg kernel "$(git -C "$kernel" rev-parse HEAD)" \
+    --arg kernel_modules "$(git -C "$work/official-modules" rev-parse HEAD)" \
     --arg bakasu "$(git -C "$kernel/KernelSU" rev-parse HEAD)" \
     --arg bbg "$(git -C "$kernel/Baseband-guard" rev-parse HEAD)" \
     --slurpfile sources "$config" \
-    '{sources: $sources[0], prepared: {kernel: $kernel, bakasu: $bakasu, baseband_guard: $bbg}}' \
+    '{sources: $sources[0], prepared: {kernel: $kernel, kernel_modules: $kernel_modules, bakasu: $bakasu, baseband_guard: $bbg}}' \
     > "$work/source-revisions.json"
