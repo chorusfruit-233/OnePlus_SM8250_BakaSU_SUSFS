@@ -27,11 +27,12 @@ esac
     --enable CONFIG_KSU --enable CONFIG_KSU_SUSFS \
     --disable CONFIG_KSU_MANUAL_HOOK --disable CONFIG_KSU_TRACEPOINT_HOOK \
     --enable CONFIG_KEYS --enable CONFIG_HYBRIDMOUNT --enable CONFIG_BBG \
+    --enable CONFIG_TECHPACK_CAMERA_ONEPLUS --disable CONFIG_TECHPACK_CAMERA_OPPO \
     --set-str CONFIG_LSM "$lsm"
 kernel_make olddefconfig
 
 for option in ARM64 ARCH_KONA SECURITY_SELINUX KSU KSU_SUSFS KSU_SUSFS_SUS_PATH \
-              KSU_SUSFS_SUS_MOUNT HYBRIDMOUNT KEYS BBG; do
+              KSU_SUSFS_SUS_MOUNT HYBRIDMOUNT KEYS BBG TECHPACK_CAMERA_ONEPLUS; do
     if ! grep -qx "CONFIG_${option}=y" "$out/.config"; then
         printf 'Required built-in option missing: CONFIG_%s\n' "$option" >&2
         exit 1

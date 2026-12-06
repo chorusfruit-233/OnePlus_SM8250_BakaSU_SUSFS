@@ -27,7 +27,7 @@ scripts/prepare-sources.sh build
 scripts/build.sh build
 ```
 
-产物在 `build/artifacts/`。构建脚本只是叠加这四个组件，沿用上游的原厂设备配置和既有 BPF 回移。
+产物在 `build/artifacts/`。构建沿用原厂设备配置和既有 BPF 回移，补选一加相机组件以满足 VL53L1 对 CCI 的链接依赖。
 
 ## 上游源码
 
