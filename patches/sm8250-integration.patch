@@ -2,6 +2,19 @@ Wire BakaSU, SUSFS, Baseband Guard and HybridMount into the official OnePlus ker
 
 Preserve the vendor exec path and the stock SELinux and module signature checks.
 
+diff --git a/arch/arm64/kernel/vdso32/Makefile b/arch/arm64/kernel/vdso32/Makefile
+index 8fddb291..456423b4 100644
+--- a/arch/arm64/kernel/vdso32/Makefile
++++ b/arch/arm64/kernel/vdso32/Makefile
+@@ -14,7 +14,7 @@ COMPAT_GCC_TOOLCHAIN_DIR := $(dir $(shell which $(CROSS_COMPILE_COMPAT)elfedit))
+ COMPAT_GCC_TOOLCHAIN := $(realpath $(COMPAT_GCC_TOOLCHAIN_DIR)/..)
+ 
+ CC_COMPAT_CLANG_FLAGS := --target=$(notdir $(CROSS_COMPILE_COMPAT:%-=%))
+-CC_COMPAT_CLANG_FLAGS += --prefix=$(COMPAT_GCC_TOOLCHAIN_DIR)
++CC_COMPAT_CLANG_FLAGS += --prefix=$(COMPAT_GCC_TOOLCHAIN_DIR)$(notdir $(CROSS_COMPILE_COMPAT))
+ CC_COMPAT_CLANG_FLAGS += -no-integrated-as -Qunused-arguments
+ ifneq ($(COMPAT_GCC_TOOLCHAIN),)
+ CC_COMPAT_CLANG_FLAGS += --gcc-toolchain=$(COMPAT_GCC_TOOLCHAIN)
 diff --git a/drivers/Kconfig b/drivers/Kconfig
 index c182112c..e75b71af 100755
 --- a/drivers/Kconfig
@@ -424,7 +437,7 @@ index 4d2d3782..a87b8251 100644
 +
 +obj-$(CONFIG_BBG) += baseband-guard/
 diff --git a/security/selinux/include/objsec.h b/security/selinux/include/objsec.h
-index 25b69dc1..50312a14 100644
+index 25b69dc1..910fdfca 100644
 --- a/security/selinux/include/objsec.h
 +++ b/security/selinux/include/objsec.h
 @@ -28,6 +28,9 @@
@@ -432,7 +445,7 @@ index 25b69dc1..50312a14 100644
  #include "flask.h"
  #include "avc.h"
 +#ifdef CONFIG_BBG
-+#include "../../baseband-guard/tracing/tracing.h"
++#include "../../Baseband-guard/tracing/tracing.h"
 +#endif
  
  struct task_security_struct {
