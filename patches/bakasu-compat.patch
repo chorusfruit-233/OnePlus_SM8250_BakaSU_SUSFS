@@ -1,0 +1,149 @@
+BakaSU compatibility for SM8250 Linux 4.19, based on 8b98ae9133db451b18069e162fd888742f7d2dd3.
+
+Preserve preinit filename/fd ownership and detect the legacy module syscall file.
+Import the package-refresh compatibility needed by the SUSFS UID allowlist.
+
+diff --git a/kernel/manager/throne_tracker.c b/kernel/manager/throne_tracker.c
+index aa7ad8c9..8cc1f89d 100644
+--- a/kernel/manager/throne_tracker.c
++++ b/kernel/manager/throne_tracker.c
+@@ -11,7 +11,7 @@
+ #include <linux/stat.h>
+ #include <linux/namei.h>
+ #include <linux/kernel.h> // for container_of in UL
+-#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
++#if defined(CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER) || defined(CONFIG_KSU_SUSFS_SUS_PATH)
+ #include <linux/susfs.h>
+ #endif
+ 
+diff --git a/kernel/preinit/preinit.c b/kernel/preinit/preinit.c
+index dd3ba606..eca78791 100644
+--- a/kernel/preinit/preinit.c
++++ b/kernel/preinit/preinit.c
+@@ -220,12 +220,15 @@ int ksu_setup_preinit_file(struct filename **filename_ptr, struct user_arg_ptr *
+ {
+     char fd_path[32] = { 0 };
+     struct file *file;
++    struct filename *runner_name;
+     struct path path;
+-    int fd, len;
++    int fd;
+ 
+     if (likely(!READ_ONCE(ksu_preinit_file)))
+         return -EINVAL;
+ 
++    if (!filename_ptr || IS_ERR_OR_NULL(*filename_ptr) || !argv_user)
++        return -EINVAL;
+     if (strcmp((*filename_ptr)->name, INIT_PATH) || !is_selinux_setup(argv_user))
+         return -EINVAL;
+ 
+@@ -237,23 +240,27 @@ int ksu_setup_preinit_file(struct filename **filename_ptr, struct user_arg_ptr *
+     if (fd < 0) {
+         pr_err("preinit: get fd failed: %d\n", fd);
+         fput(file);
+-        return -EINVAL;
++        return fd;
+     }
+-    // The fd owns the file from here on; close-on-exec frees it once the
+-    // runner has been loaded.
+     fd_install(fd, file);
+-
+-    len = snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", fd);
++    snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", fd);
+     if (kern_path(fd_path, LOOKUP_FOLLOW, &path)) {
+         pr_err("preinit: %s not reachable, booting without preinit\n", fd_path);
+         ksu_close_fd(fd);
+-        return -EINVAL;
++        return -ENOENT;
+     }
+     path_put(&path);
+ 
+-    memset((void *)(*filename_ptr)->name, 0, strlen((*filename_ptr)->name));
+-    memcpy((void *)(*filename_ptr)->name, (void *)fd_path, strlen(fd_path));
+-
++    /* Keep struct filename ownership and NUL termination valid even when
++     * a large fd number makes the new path longer than /system/bin/init.
++     */
++    runner_name = getname_kernel(fd_path);
++    if (IS_ERR(runner_name)) {
++        ksu_close_fd(fd);
++        return PTR_ERR(runner_name);
++    }
++    putname(*filename_ptr);
++    *filename_ptr = runner_name;
+     pr_info("preinit: exec runner via %s\n", fd_path);
+     return fd;
+ }
+@@ -261,14 +268,18 @@ int ksu_setup_preinit_file(struct filename **filename_ptr, struct user_arg_ptr *
+ int ksu_preinit_handle_post_execveat(int *fd, struct filename **filename_ptr, void *argv_user, void *envp_user,
+                                      int *flags, int *retval, int *preinit_fd)
+ {
+-    if (*retval && *preinit_fd > 0) {
++    if (*retval && *preinit_fd >= 0) {
+         ksu_close_fd(*preinit_fd);
+-        memset((void *)(*filename_ptr)->name, 0, strlen((*filename_ptr)->name));
+-        memcpy((void *)(*filename_ptr)->name, INIT_PATH, strlen(INIT_PATH));
++        *preinit_fd = -1;
++        /* getname_kernel() supplied an owned filename buffer. Restore the
++         * original init path before the exec hook retries it once.
++         */
++        memcpy((void *)(*filename_ptr)->name, INIT_PATH, sizeof(INIT_PATH));
+         return -EINVAL;
+     }
+     return 0;
+ }
++
+ #else
+ #error Unsupported hook type
+ #endif
+diff --git a/kernel/preinit/preinit.h b/kernel/preinit/preinit.h
+index 1ba59075..a583d4ef 100644
+--- a/kernel/preinit/preinit.h
++++ b/kernel/preinit/preinit.h
+@@ -2,6 +2,7 @@
+ #define __KSU_H_PREINIT
+ 
+ #include <linux/types.h>
++#include <linux/errno.h>
+ #include <asm/ptrace.h>
+ 
+ #ifndef KSU_NO_PREINIT
+@@ -51,7 +52,7 @@ static inline void ksu_preinit_handle_execve_manual(const char **filename, struc
+ #elif defined(CONFIG_KSU_SUSFS)
+ static inline int ksu_setup_preinit_file(struct filename **filename_ptr, struct user_arg_ptr *argv_user)
+ {
+-    return 0;
++    return -EOPNOTSUPP;
+ }
+ static inline int ksu_preinit_handle_post_execveat(int *fd, struct filename **filename_ptr, void *argv_user,
+                                                    void *envp_user, int *flags, int *retval, int *preinit_fd)
+diff --git a/kernel/tools/code_generation/preinit_runner/preinit_runner.mk b/kernel/tools/code_generation/preinit_runner/preinit_runner.mk
+index 42b032e6..c1e78b48 100644
+--- a/kernel/tools/code_generation/preinit_runner/preinit_runner.mk
++++ b/kernel/tools/code_generation/preinit_runner/preinit_runner.mk
+@@ -70,6 +70,5 @@ targets += preinit/runner.elf
+ $(obj)/preinit/blob.o: $(KSU_RUNNER_TARGET)
+ asflags-y += -DKSU_PREINIT_RUNNER_BIN=\"$(KSU_RUNNER_BIN)\"
+ else
+-$(warning -- $(REPO_NAME): $(KSU_UAPI_INC) not found, preinit disabled)
+-ccflags-y += -DKSU_NO_PREINIT
++$(error -- $(REPO_NAME): install target UAPI headers to build the required preinit runner)
+ endif
+diff --git a/kernel/tools/kernel_compat.mk b/kernel/tools/kernel_compat.mk
+index 76b9f67b..6db00b4b 100644
+--- a/kernel/tools/kernel_compat.mk
++++ b/kernel/tools/kernel_compat.mk
+@@ -359,9 +359,11 @@ $(info -- $(REPO_NAME)/compat: found KERNEL_PARAM_FL_NOARG)
+ ccflags-y += -DKSU_COMPAT_HAS_KERNEL_PARAM_FL_NOARG
+ endif
+ 
+-ifeq ($(shell grep -q "ksu_handle_init_module" $(srctree)/kernel/module/main.c 2>/dev/null; echo $$?),0)
++# Legacy kernels keep these two syscalls in kernel/module.c.
++KSU_MODULE_SOURCE := $(firstword $(wildcard $(srctree)/kernel/module/main.c $(srctree)/kernel/module.c))
++ifeq ($(shell grep -q "ksu_handle_init_module" $(KSU_MODULE_SOURCE) 2>/dev/null; echo $$?),0)
+   $(info -- $(REPO_NAME)/compat: found ksu_handle_init_module)
+-  ifeq ($(shell grep -q "ksu_handle_finit_module" $(srctree)/kernel/module/main.c 2>/dev/null; echo $$?),0)
++  ifeq ($(shell grep -q "ksu_handle_finit_module" $(KSU_MODULE_SOURCE) 2>/dev/null; echo $$?),0)
+     $(info -- $(REPO_NAME)/compat: found ksu_handle_finit_module)
+     ccflags-y += -DKSU_COMPAT_HAS_INSMOD_HOOK
+   else

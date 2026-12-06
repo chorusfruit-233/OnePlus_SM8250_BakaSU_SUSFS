@@ -1,0 +1,37 @@
+{
+  "kernel": {
+    "repository": "https://github.com/toraidl/android_kernel_oneplus_sm8250.git",
+    "ref": "bpf-5.15-backport",
+    "commit": "302ad90819725ae7040524e75c293b493b4b751c",
+    "defconfig": "vendor/kona-perf_defconfig"
+  },
+  "bakasu": {
+    "repository": "https://github.com/Baka-SU/BakaSU.git",
+    "ref": "main",
+    "commit": "8b98ae9133db451b18069e162fd888742f7d2dd3"
+  },
+  "baseband_guard": {
+    "repository": "https://github.com/vc-teahouse/Baseband-guard.git",
+    "ref": "main",
+    "commit": "48d9fdea643bcb41d204541400e9d8656b97a54f"
+  },
+  "susfs": {
+    "repository": "https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd.git",
+    "ref": "mainline",
+    "commit": "5e6dc1130b461c7e0245c69f9a06d8b30e820af4",
+    "version": "v2.4.0",
+    "path": "Patches/Patch/susfs_patch_to_4.19.patch",
+    "project": "https://gitlab.com/simonpunk/susfs4ksu"
+  },
+  "hybridmount": {
+    "repository": "https://github.com/Hybrid-Mount/meta-hybrid_mount.git",
+    "ref": "dev",
+    "commit": "92464a4222007e210a89ca0620d0333cd57b5c87",
+    "path": "module/vfs/src"
+  },
+  "clang": {
+    "repository": "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86",
+    "commit": "3f17560d9bd078537f29294c2bcf80b591821a09",
+    "path": "clang-r416183b"
+  }
+}
