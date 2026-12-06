@@ -1,0 +1,17 @@
+Adapt Baseband Guard registration to the official 4.19 SELinux LSM.
+
+diff --git a/baseband_guard.c b/baseband_guard.c
+index 4f2080c..615078b 100644
+--- a/baseband_guard.c
++++ b/baseband_guard.c
+@@ -244,6 +244,10 @@ static struct security_hook_list bb_hooks[] = {
+ 
+ static int __init bbg_init(void)
+ {
++#ifndef BBG_USE_DEFINE_LSM
++	if (!security_module_enable("selinux") || !current_cred()->security)
++		return -ENODEV;
++#endif
+ 	security_add_hooks_compat(bb_hooks, ARRAY_SIZE(bb_hooks)); // init lsm hooks and print version notice
+ 	pr_info("baseband_guard power by https://t.me/qdykernel\n");
+ 	pr_info("baseband_guard repo: %s", __stringify(BBG_REPO));

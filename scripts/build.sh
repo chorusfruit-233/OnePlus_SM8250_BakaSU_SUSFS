@@ -38,7 +38,7 @@ if grep -qx 'CONFIG_ANDROID_PARANOID_NETWORK=y' "$out/.config"; then
     echo 'Android paranoid networking conflicts with container networking' >&2
     exit 1
 fi
-for option in ARM64 ARCH_KONA SECURITY_SELINUX KSU KSU_SUSFS KSU_SUSFS_SUS_PATH \
+for option in ARM64 ARCH_KONA DEFAULT_SECURITY_SELINUX KSU KSU_SUSFS KSU_SUSFS_SUS_PATH \
               KSU_SUSFS_SUS_MOUNT HYBRIDMOUNT KEYS BBG \
               BUILD_ARM64_UNCOMPRESSED_KERNEL MODULE_SIG_FORCE MODVERSIONS; do
     if ! grep -qx "CONFIG_${option}=y" "$out/.config"; then
@@ -47,8 +47,8 @@ for option in ARM64 ARCH_KONA SECURITY_SELINUX KSU KSU_SUSFS KSU_SUSFS_SUS_PATH 
     fi
 done
 kernel_make headers_install INSTALL_HDR_PATH="$out/usr"
-# Baseband Guard and BakaSU both include generated SELinux headers.
-kernel_make -j"$jobs" security/selinux/
+# Generate compile.h for BakaSU and the headers shared with SELinux.
+kernel_make -j"$jobs" init/ security/selinux/
 kernel_make -j"$jobs" Image
 
 # Verify the built-in components and the new ARM64 syscall handlers.

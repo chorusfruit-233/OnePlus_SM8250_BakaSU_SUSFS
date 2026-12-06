@@ -62,6 +62,8 @@ fetch_source anykernel3 "$work/anykernel3" shallow
 
 apply_patch "$kernel/KernelSU" bakasu-compat.patch
 commit_adaptation "$kernel/KernelSU" 'Adapt BakaSU for OnePlus SM8250' kernel
+apply_patch "$kernel/Baseband-guard" bbg-4.19.patch
+commit_adaptation "$kernel/Baseband-guard" 'Register Baseband Guard with legacy SELinux' baseband_guard.c
 ln -s ../KernelSU/kernel "$kernel/drivers/kernelsu"
 ln -s ../Baseband-guard "$kernel/security/baseband-guard"
 hybrid_path=$(read_config .hybridmount.path)
@@ -82,6 +84,7 @@ commit_adaptation "$kernel" 'Integrate the SM8250 kernel components' .
 jq -n \
     --arg kernel "$(git -C "$kernel" rev-parse HEAD)" \
     --arg bakasu "$(git -C "$kernel/KernelSU" rev-parse HEAD)" \
+    --arg bbg "$(git -C "$kernel/Baseband-guard" rev-parse HEAD)" \
     --slurpfile sources "$config" \
-    '{sources: $sources[0], prepared: {kernel: $kernel, bakasu: $bakasu}}' \
+    '{sources: $sources[0], prepared: {kernel: $kernel, bakasu: $bakasu, baseband_guard: $bbg}}' \
     > "$work/source-revisions.json"

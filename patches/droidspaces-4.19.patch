@@ -10,7 +10,6 @@ Adapt the v7.3.0 non-GKI cpuset alias patch with matching removal and
 rollback. Route PTY peer opens on native and compat ARM to the existing
 helper and keep serial ioctls on their driver paths. Forward the existing
 namespace ioctls for ARM32 callers with a converted userspace pointer.
-Use per-controller IDs for net_prio with the vendor BPF cgroup backport.
 
 diff --git a/arch/arm/tools/syscall.tbl b/arch/arm/tools/syscall.tbl
 index 717426d5..36983316 100644
@@ -439,19 +438,6 @@ index 8e5b2c6d..44a38cd1 100644
  }
  
  extern int do_fchownat(int dfd, const char __user *filename, uid_t user,
-diff --git a/include/net/netprio_cgroup.h b/include/net/netprio_cgroup.h
-index 60419059..8ee5e069 100644
---- a/include/net/netprio_cgroup.h
-+++ b/include/net/netprio_cgroup.h
-@@ -32,7 +32,7 @@ static inline u32 task_netprioidx(struct task_struct *p)
- 
- 	rcu_read_lock();
- 	css = task_css(p, net_prio_cgrp_id);
--	idx = css->cgroup->id;
-+	idx = css->id;
- 	rcu_read_unlock();
- 	return idx;
- }
 diff --git a/include/uapi/asm-generic/unistd.h b/include/uapi/asm-generic/unistd.h
 index be311b94..41ee87d2 100644
 --- a/include/uapi/asm-generic/unistd.h
@@ -617,46 +603,6 @@ index d24a797a..7af23bf9 100644
  	if (cft->file_offset) {
  		struct cgroup_file *cfile = (void *)css + cft->file_offset;
  
-diff --git a/net/core/netprio_cgroup.c b/net/core/netprio_cgroup.c
-index 23978660..7b19294a 100644
---- a/net/core/netprio_cgroup.c
-+++ b/net/core/netprio_cgroup.c
-@@ -97,7 +97,7 @@ static int extend_netdev_table(struct net_device *dev, u32 target_idx)
- static u32 netprio_prio(struct cgroup_subsys_state *css, struct net_device *dev)
- {
- 	struct netprio_map *map = rcu_dereference_rtnl(dev->priomap);
--	int id = css->cgroup->id;
-+	int id = css->id;
- 
- 	if (map && id < map->priomap_len)
- 		return map->priomap[id];
-@@ -117,7 +117,7 @@ static int netprio_set_prio(struct cgroup_subsys_state *css,
- 			    struct net_device *dev, u32 prio)
- {
- 	struct netprio_map *map;
--	int id = css->cgroup->id;
-+	int id = css->id;
- 	int ret;
- 
- 	/* avoid extending priomap for zero writes */
-@@ -181,7 +181,7 @@ static void cgrp_css_free(struct cgroup_subsys_state *css)
- 
- static u64 read_prioidx(struct cgroup_subsys_state *css, struct cftype *cft)
- {
--	return css->cgroup->id;
-+	return css->id;
- }
- 
- static int read_priomap(struct seq_file *sf, void *v)
-@@ -243,7 +243,7 @@ static void net_prio_attach(struct cgroup_taskset *tset)
- 	cgroup_sk_alloc_disable();
- 
- 	cgroup_taskset_for_each(p, css, tset) {
--		void *v = (void *)(unsigned long)css->cgroup->id;
-+		void *v = (void *)(unsigned long)css->id;
- 
- 		task_lock(p);
- 		iterate_fd(p->files, 0, update_netprio, v);
 diff --git a/net/core/rtnetlink.c b/net/core/rtnetlink.c
 index 935053ee..87a7e4c8 100644
 --- a/net/core/rtnetlink.c

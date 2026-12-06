@@ -399,14 +399,17 @@ index dd493e5f..1b15ae24 100644
  
  error:
 diff --git a/security/Kconfig b/security/Kconfig
-index bfb53027..d3939781 100644
+index bfb53027..470cd5fb 100644
 --- a/security/Kconfig
 +++ b/security/Kconfig
-@@ -276,6 +276,7 @@ config DEFAULT_SECURITY
+@@ -276,6 +276,10 @@ config DEFAULT_SECURITY
  	default "apparmor" if DEFAULT_SECURITY_APPARMOR
  	default "" if DEFAULT_SECURITY_DAC
  
++if SECURITY_SELINUX
 +source "security/baseband-guard/Kconfig"
++endif
++
  source "security/Kconfig.hardening"
  
  endmenu
@@ -420,3 +423,27 @@ index 4d2d3782..a87b8251 100644
  obj-$(CONFIG_INTEGRITY)			+= integrity/
 +
 +obj-$(CONFIG_BBG) += baseband-guard/
+diff --git a/security/selinux/include/objsec.h b/security/selinux/include/objsec.h
+index 25b69dc1..50312a14 100644
+--- a/security/selinux/include/objsec.h
++++ b/security/selinux/include/objsec.h
+@@ -28,6 +28,9 @@
+ #include <net/net_namespace.h>
+ #include "flask.h"
+ #include "avc.h"
++#ifdef CONFIG_BBG
++#include "../../baseband-guard/tracing/tracing.h"
++#endif
+ 
+ struct task_security_struct {
+ 	u32 osid;		/* SID prior to last execve */
+@@ -36,6 +39,9 @@ struct task_security_struct {
+ 	u32 create_sid;		/* fscreate SID */
+ 	u32 keycreate_sid;	/* keycreate SID */
+ 	u32 sockcreate_sid;	/* fscreate SID */
++#ifdef CONFIG_BBG
++	struct bbg_cred_security_struct bbg_cred;
++#endif
+ };
+ 
+ /*
