@@ -43,6 +43,8 @@ if [[ ",$lsm," != *,baseband_guard,* ]]; then
     exit 1
 fi
 kernel_make headers_install INSTALL_HDR_PATH="$out/usr"
+# Baseband Guard and BakaSU both include generated SELinux headers.
+kernel_make -j"$jobs" security/selinux/
 kernel_make -j"$jobs" Image
 
 # Compile-time config checks alone do not show that each component was linked.

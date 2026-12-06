@@ -20,7 +20,8 @@ jobs:
   kernel:
     runs-on: ubuntu-24.04
     env:
-      WORK: ${{ github.workspace }}/build
+      # QCACLD expands many absolute paths into a single compile command.
+      WORK: /tmp/sm8250
     steps:
       - name: Checkout builder
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
