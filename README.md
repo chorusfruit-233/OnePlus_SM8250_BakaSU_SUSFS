@@ -17,11 +17,12 @@
 
 ## 本地构建
 
-在 Linux x86_64 上使用 Git、curl、jq、GCC 交叉工具链（AArch64 和 ARM）、make、bc、bison、flex、libelf／OpenSSL 开发头文件以及 pahole。首次使用空的构建目录。
+在 Linux x86_64 上使用 Git、curl、jq、GCC 交叉工具链（AArch64 和 ARM）、make、bc、bison、flex、libelf／OpenSSL 开发头文件以及支持 `--btf_features` 的 pahole。CI 使用固定版本的 pahole，Ubuntu 24.04 可通过下面的脚本安装，运行依赖 `libdw1t64`。首次使用空的构建目录。
 
 ```bash
 scripts/install-clang.sh build/clang
-export PATH="$PWD/build/clang/bin:$PATH"
+scripts/install-pahole.sh build/pahole
+export PATH="$PWD/build/clang/bin:$PWD/build/pahole/bin:$PATH"
 scripts/prepare-sources.sh build
 scripts/build.sh build
 ```

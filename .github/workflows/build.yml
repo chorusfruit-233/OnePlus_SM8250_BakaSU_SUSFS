@@ -30,11 +30,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             bc bison flex gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
-            libelf-dev libssl-dev pahole
-      - name: Install pinned Android Clang
+            libelf-dev libssl-dev libdw1t64
+      - name: Install pinned Android Clang and pahole
         run: |
           scripts/install-clang.sh "$WORK/clang"
-          printf '%s\n' "$WORK/clang/bin" >> "$GITHUB_PATH"
+          scripts/install-pahole.sh "$WORK/pahole"
+          printf '%s\n' "$WORK/clang/bin" "$WORK/pahole/bin" >> "$GITHUB_PATH"
       - name: Prepare SM8250 sources
         run: scripts/prepare-sources.sh "$WORK"
       - name: Compile and verify the four built-in components

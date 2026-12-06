@@ -42,6 +42,12 @@ if [[ ",$lsm," != *,baseband_guard,* ]]; then
     echo 'Baseband Guard missing from the active LSM order' >&2
     exit 1
 fi
+if grep -qx 'CONFIG_DEBUG_INFO_BTF=y' "$out/.config"; then
+    if ! pahole --btf_features=var,float --version; then
+        echo 'BTF needs pahole with --btf_features support. Use scripts/install-pahole.sh.' >&2
+        exit 1
+    fi
+fi
 kernel_make headers_install INSTALL_HDR_PATH="$out/usr"
 # Baseband Guard and BakaSU both include generated SELinux headers.
 kernel_make -j"$jobs" security/selinux/
