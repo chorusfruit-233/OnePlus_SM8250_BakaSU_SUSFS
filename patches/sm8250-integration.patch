@@ -2,6 +2,22 @@ Wire BakaSU, SUSFS, Baseband Guard and HybridMount into the official OnePlus ker
 
 Preserve the vendor exec path and the stock SELinux and module signature checks.
 
+diff --git a/OplusKernelEnvConfig.mk b/OplusKernelEnvConfig.mk
+index a97096f1..048bae42 100755
+--- a/OplusKernelEnvConfig.mk
++++ b/OplusKernelEnvConfig.mk
+@@ -17,6 +17,11 @@
+ 
+ -include oplus_native_features.mk
+ 
++# Preserve the native feature flags read by recursive Kbuild Makefiles.
++export OPLUS_FEATURE_MEMLEAK_DETECT OPLUS_FEATURE_PADL_STATISTICS \
++       OPLUS_FEATURE_PROCESS_RECLAIM OPLUS_FEATURE_UFSPLUS \
++       OPLUS_FEATURE_UFS_SHOW_LATENCY OPLUS_FEATURE_WIFI_ROUTERBOOST
++
+ ###ifdef OPLUS_ARCH_INJECT
+ OPLUS_CONNECTIVITY_NATIVE_FEATURE_SET :=
+ 
 diff --git a/arch/arm64/kernel/vdso32/Makefile b/arch/arm64/kernel/vdso32/Makefile
 index 8fddb291..456423b4 100644
 --- a/arch/arm64/kernel/vdso32/Makefile
