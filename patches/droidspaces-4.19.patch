@@ -1,0 +1,680 @@
+Subject: Support Droidspaces and modern systemd on OnePlus SM8250
+
+Droidspaces backports be24159e5cc264b4491f5416d8efd9504031c42b,
+kernel-4.19-series 0003 through 0009. Keep the vendor pidfd, socket,
+and SELinux implementations already in the baseline. Preserve the SUSFS
+lookup hooks when adding statx mount metadata and faccessat2. Extend both
+ARM syscall tables and the generic table without changing old entries.
+
+Adapt the v7.3.0 non-GKI cpuset alias patch with matching removal and
+rollback. Route PTY peer opens on native and compat ARM to the existing
+helper and keep serial ioctls on their driver paths.
+Use per-controller IDs for net_prio with the vendor BPF cgroup backport.
+
+diff --git a/arch/arm/tools/syscall.tbl b/arch/arm/tools/syscall.tbl
+index 717426d59..369833164 100644
+--- a/arch/arm/tools/syscall.tbl
++++ b/arch/arm/tools/syscall.tbl
+@@ -416,3 +416,5 @@
+ 399	common	io_pgetevents		sys_io_pgetevents
+ 424	common  pidfd_send_signal	sys_pidfd_send_signal
+ 434	common	pidfd_open		sys_pidfd_open
++436	common	close_range		sys_close_range
++439	common	faccessat2			sys_faccessat2
+diff --git a/arch/arm64/include/asm/unistd.h b/arch/arm64/include/asm/unistd.h
+index b4910b4e8..90cf35e23 100644
+--- a/arch/arm64/include/asm/unistd.h
++++ b/arch/arm64/include/asm/unistd.h
+@@ -49,7 +49,7 @@
+ #define __ARM_NR_compat_set_tls		(__ARM_NR_COMPAT_BASE + 5)
+ #define __ARM_NR_COMPAT_END		(__ARM_NR_COMPAT_BASE + 0x800)
+ 
+-#define __NR_compat_syscalls		435
++#define __NR_compat_syscalls		440
+ #endif
+ 
+ #define __ARCH_WANT_SYS_CLONE
+diff --git a/arch/arm64/include/asm/unistd32.h b/arch/arm64/include/asm/unistd32.h
+index d27ae610c..2d2ed05dd 100644
+--- a/arch/arm64/include/asm/unistd32.h
++++ b/arch/arm64/include/asm/unistd32.h
+@@ -823,6 +823,10 @@ __SYSCALL(__NR_rseq, sys_rseq)
+ __SYSCALL(__NR_pidfd_send_signal, sys_pidfd_send_signal)
+ #define __NR_pidfd_open 434
+ __SYSCALL(__NR_pidfd_open, sys_pidfd_open)
++#define __NR_close_range 436
++__SYSCALL(__NR_close_range, sys_close_range)
++#define __NR_faccessat2 439
++__SYSCALL(__NR_faccessat2, sys_faccessat2)
+ 
+ /*
+  * Please add new compat syscalls above this comment and update
+diff --git a/drivers/tty/tty_io.c b/drivers/tty/tty_io.c
+index 5b8e30d85..84b73697e 100644
+--- a/drivers/tty/tty_io.c
++++ b/drivers/tty/tty_io.c
+@@ -2664,8 +2664,9 @@ long tty_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+ 		tty_warn_deprecated_flags(p);
+ 		break;
+ 	case TIOCGPTPEER:
+-		/* Special because the struct file is needed */
+-		return ptm_open_peer(file, tty, (int)arg);
++		if (tty->driver->type == TTY_DRIVER_TYPE_PTY)
++			return ptm_open_peer(file, tty, (int)arg);
++		break;
+ 	default:
+ 		retval = tty_jobctrl_ioctl(tty, real_tty, file, cmd, arg);
+ 		if (retval != -ENOIOCTLCMD)
+@@ -2700,6 +2701,9 @@ static long tty_compat_ioctl(struct file *file, unsigned int cmd,
+ 	if (tty_paranoia_check(tty, file_inode(file), "tty_ioctl"))
+ 		return -EINVAL;
+ 
++	if (cmd == TIOCGPTPEER && tty->driver->type == TTY_DRIVER_TYPE_PTY)
++		return ptm_open_peer(file, tty, (int)arg);
++
+ 	if (tty->ops->compat_ioctl) {
+ 		retval = tty->ops->compat_ioctl(tty, cmd, arg);
+ 		if (retval != -ENOIOCTLCMD)
+diff --git a/fs/file.c b/fs/file.c
+index 64faefe4e..f98e0524a 100644
+--- a/fs/file.c
++++ b/fs/file.c
+@@ -10,6 +10,7 @@
+ #include <linux/syscalls.h>
+ #include <linux/export.h>
+ #include <linux/fs.h>
++#include <linux/kernel.h>
+ #include <linux/mm.h>
+ #include <linux/sched/signal.h>
+ #include <linux/slab.h>
+@@ -611,12 +612,9 @@ void fd_install(unsigned int fd, struct file *file)
+ 
+ EXPORT_SYMBOL(fd_install);
+ 
+-/*
+- * The same warnings as for __alloc_fd()/__fd_install() apply here...
+- */
+-int __close_fd(struct files_struct *files, unsigned fd)
++static struct file *pick_file(struct files_struct *files, unsigned fd)
+ {
+-	struct file *file;
++	struct file *file = NULL;
+ 	struct fdtable *fdt;
+ 
+ 	spin_lock(&files->file_lock);
+@@ -629,15 +627,65 @@ int __close_fd(struct files_struct *files, unsigned fd)
+ 		goto out_unlock;
+ 	rcu_assign_pointer(fdt->fd[fd], NULL);
+ 	__put_unused_fd(files, fd);
+-	spin_unlock(&files->file_lock);
+-	return filp_close(file, files);
+ 
+ out_unlock:
+ 	spin_unlock(&files->file_lock);
+-	return -EBADF;
++	return file;
++}
++
++/*
++ * The same warnings as for __alloc_fd()/__fd_install() apply here...
++ */
++int __close_fd(struct files_struct *files, unsigned fd)
++{
++	struct file *file;
++
++	file = pick_file(files, fd);
++	if (!file)
++		return -EBADF;
++
++	return filp_close(file, files);
+ }
+ EXPORT_SYMBOL(__close_fd); /* for ksys_close() */
+ 
++/**
++ * __close_range() - Close all file descriptors in a given range.
++ *
++ * @fd:     starting file descriptor to close
++ * @max_fd: last file descriptor to close
++ *
++ * This closes a range of file descriptors. All file descriptors
++ * from @fd up to and including @max_fd are closed.
++ */
++int __close_range(struct files_struct *files, unsigned fd, unsigned max_fd)
++{
++	unsigned int cur_max;
++
++	if (fd > max_fd)
++		return -EINVAL;
++
++	rcu_read_lock();
++	cur_max = files_fdtable(files)->max_fds;
++	rcu_read_unlock();
++
++	/* cap to last valid index into fdtable */
++	cur_max--;
++
++	max_fd = min(max_fd, cur_max);
++	while (fd <= max_fd) {
++		struct file *file;
++
++		file = pick_file(files, fd++);
++		if (!file)
++			continue;
++
++		filp_close(file, files);
++		cond_resched();
++	}
++
++	return 0;
++}
++
+ void do_close_on_exec(struct files_struct *files)
+ {
+ 	unsigned i;
+diff --git a/fs/internal.h b/fs/internal.h
+index f550cadb5..2a25f35a2 100644
+--- a/fs/internal.h
++++ b/fs/internal.h
+@@ -120,7 +120,6 @@ extern struct file *do_file_open_root(struct dentry *, struct vfsmount *,
+ 		const char *, const struct open_flags *);
+ 
+ long do_sys_ftruncate(unsigned int fd, loff_t length, int small);
+-long do_faccessat(int dfd, const char __user *filename, int mode);
+ int do_fchmodat(int dfd, const char __user *filename, umode_t mode);
+ int do_fchownat(int dfd, const char __user *filename, uid_t user, gid_t group,
+ 		int flag);
+diff --git a/fs/open.c b/fs/open.c
+index 7d7b61215..44651a4e1 100644
+--- a/fs/open.c
++++ b/fs/open.c
+@@ -361,10 +361,10 @@ SYSCALL_DEFINE4(fallocate, int, fd, int, mode, loff_t, offset, loff_t, len)
+  * We do this by temporarily clearing all FS-related capabilities and
+  * switching the fsuid/fsgid around to the real ones.
+  */
+-long do_faccessat(int dfd, const char __user *filename, int mode)
++long do_faccessat(int dfd, const char __user *filename, int mode, int flags)
+ {
+-	const struct cred *old_cred;
+-	struct cred *override_cred;
++	const struct cred *old_cred = NULL;
++	struct cred *override_cred = NULL;
+ 	struct path path;
+ 	struct inode *inode;
+ 	struct vfsmount *mnt;
+@@ -374,6 +374,21 @@ long do_faccessat(int dfd, const char __user *filename, int mode)
+ 	if (mode & ~S_IRWXO)	/* where's F_OK, X_OK, W_OK, R_OK? */
+ 		return -EINVAL;
+ 
++	if (flags & ~(AT_EACCESS | AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH))
++		return -EINVAL;
++
++	if (flags & AT_SYMLINK_NOFOLLOW)
++		lookup_flags &= ~LOOKUP_FOLLOW;
++	if (flags & AT_EMPTY_PATH)
++		lookup_flags |= LOOKUP_EMPTY;
++
++	/*
++	 * AT_EACCESS checks with the effective ids, so the switch to the real
++	 * ids below is skipped and old_cred stays NULL.
++	 */
++	if (flags & AT_EACCESS)
++		goto retry;
++
+ 	override_cred = prepare_creds();
+ 	if (!override_cred)
+ 		return -ENOMEM;
+@@ -464,20 +479,28 @@ long do_faccessat(int dfd, const char __user *filename, int mode)
+ 		goto retry;
+ 	}
+ out:
+-	revert_creds(old_cred);
+-	put_cred(override_cred);
++	if (old_cred) {
++		revert_creds(old_cred);
++		put_cred(override_cred);
++	}
+ 	return res;
+ }
+ 
+ 
+ SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)
+ {
+-	return do_faccessat(dfd, filename, mode);
++	return do_faccessat(dfd, filename, mode, 0);
++}
++
++SYSCALL_DEFINE4(faccessat2, int, dfd, const char __user *, filename, int, mode,
++		int, flags)
++{
++	return do_faccessat(dfd, filename, mode, flags);
+ }
+ 
+ SYSCALL_DEFINE2(access, const char __user *, filename, int, mode)
+ {
+-	return do_faccessat(AT_FDCWD, filename, mode);
++	return do_faccessat(AT_FDCWD, filename, mode, 0);
+ }
+ 
+ int ksys_chdir(const char __user *filename)
+@@ -1232,6 +1255,26 @@ SYSCALL_DEFINE1(close, unsigned int, fd)
+ 	return retval;
+ }
+ 
++/**
++ * close_range() - Close all file descriptors in a given range.
++ *
++ * @fd:     starting file descriptor to close
++ * @max_fd: last file descriptor to close
++ * @flags:  reserved for future extensions
++ *
++ * This closes a range of file descriptors. All file descriptors
++ * from @fd up to and including @max_fd are closed.
++ * Currently, errors to close a given file descriptor are ignored.
++ */
++SYSCALL_DEFINE3(close_range, unsigned int, fd, unsigned int, max_fd,
++		unsigned int, flags)
++{
++	if (flags)
++		return -EINVAL;
++
++	return __close_range(current->files, fd, max_fd);
++}
++
+ /*
+  * This routine simulates a hangup on the tty, to arrange that users
+  * are given clean terminals at login time.
+diff --git a/fs/stat.c b/fs/stat.c
+index cb992e487..9e44321f6 100644
+--- a/fs/stat.c
++++ b/fs/stat.c
+@@ -21,6 +21,7 @@
+ #include <linux/uaccess.h>
+ #include <asm/unistd.h>
+ #include "internal.h"
++#include "mount.h"
+ 
+ #ifdef CONFIG_KSU_SUSFS
+ #include <linux/susfs_def.h>
+@@ -244,6 +245,13 @@ int vfs_statx(int dfd, const char __user *filename, int flags,
+ 		goto out;
+ 
+ 	error = vfs_getattr(&path, stat, request_mask, flags);
++	if (!error) {
++		stat->mnt_id = real_mount(path.mnt)->mnt_id;
++		stat->result_mask |= STATX_MNT_ID;
++		if (path.mnt->mnt_root == path.dentry)
++			stat->attributes |= STATX_ATTR_MOUNT_ROOT;
++		stat->attributes_mask |= STATX_ATTR_MOUNT_ROOT;
++	}
+ 	path_put(&path);
+ 	if (retry_estale(error, lookup_flags)) {
+ 		lookup_flags |= LOOKUP_REVAL;
+@@ -605,6 +613,7 @@ cp_statx(const struct kstat *stat, struct statx __user *buffer)
+ 	tmp.stx_rdev_minor = MINOR(stat->rdev);
+ 	tmp.stx_dev_major = MAJOR(stat->dev);
+ 	tmp.stx_dev_minor = MINOR(stat->dev);
++	tmp.stx_mnt_id = stat->mnt_id;
+ 
+ 	return copy_to_user(buffer, &tmp, sizeof(tmp)) ? -EFAULT : 0;
+ }
+diff --git a/fs/utimes.c b/fs/utimes.c
+index 1039ef737..39e2c99a9 100644
+--- a/fs/utimes.c
++++ b/fs/utimes.c
+@@ -126,13 +126,13 @@ long do_utimes(int dfd, const char __user *filename, struct timespec64 *times,
+ 		goto out;
+ 	}
+ 
+-	if (flags & ~AT_SYMLINK_NOFOLLOW)
++	if (flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH))
+ 		goto out;
+ 
+ 	if (filename == NULL && dfd != AT_FDCWD) {
+ 		struct fd f;
+ 
+-		if (flags & AT_SYMLINK_NOFOLLOW)
++		if (flags)
+ 			goto out;
+ 
+ 		f = fdget(dfd);
+@@ -148,6 +148,8 @@ long do_utimes(int dfd, const char __user *filename, struct timespec64 *times,
+ 
+ 		if (!(flags & AT_SYMLINK_NOFOLLOW))
+ 			lookup_flags |= LOOKUP_FOLLOW;
++		if (flags & AT_EMPTY_PATH)
++			lookup_flags |= LOOKUP_EMPTY;
+ retry:
+ 		error = user_path_at(dfd, filename, lookup_flags, &path);
+ 		if (error)
+diff --git a/include/linux/fdtable.h b/include/linux/fdtable.h
+index 41615f38b..008235491 100644
+--- a/include/linux/fdtable.h
++++ b/include/linux/fdtable.h
+@@ -121,6 +121,8 @@ extern void __fd_install(struct files_struct *files,
+ 		      unsigned int fd, struct file *file);
+ extern int __close_fd(struct files_struct *files,
+ 		      unsigned int fd);
++extern int __close_range(struct files_struct *files, unsigned int fd,
++			 unsigned int max_fd);
+ 
+ extern struct kmem_cache *files_cachep;
+ 
+diff --git a/include/linux/stat.h b/include/linux/stat.h
+index 528c4baad..56614af83 100644
+--- a/include/linux/stat.h
++++ b/include/linux/stat.h
+@@ -47,6 +47,7 @@ struct kstat {
+ 	struct timespec64 ctime;
+ 	struct timespec64 btime;			/* File creation time */
+ 	u64		blocks;
++	u64		mnt_id;
+ };
+ 
+ #endif
+diff --git a/include/linux/syscalls.h b/include/linux/syscalls.h
+index 895ff567a..a6c083ebe 100644
+--- a/include/linux/syscalls.h
++++ b/include/linux/syscalls.h
+@@ -411,6 +411,8 @@ asmlinkage long sys_ftruncate64(unsigned int fd, loff_t length);
+ #endif
+ asmlinkage long sys_fallocate(int fd, int mode, loff_t offset, loff_t len);
+ asmlinkage long sys_faccessat(int dfd, const char __user *filename, int mode);
++asmlinkage long sys_faccessat2(int dfd, const char __user *filename, int mode,
++			       int flags);
+ asmlinkage long sys_chdir(const char __user *filename);
+ asmlinkage long sys_fchdir(unsigned int fd);
+ asmlinkage long sys_chroot(const char __user *filename);
+@@ -423,6 +425,8 @@ asmlinkage long sys_fchown(unsigned int fd, uid_t user, gid_t group);
+ asmlinkage long sys_openat(int dfd, const char __user *filename, int flags,
+ 			   umode_t mode);
+ asmlinkage long sys_close(unsigned int fd);
++asmlinkage long sys_close_range(unsigned int fd, unsigned int max_fd,
++				unsigned int flags);
+ asmlinkage long sys_vhangup(void);
+ 
+ /* fs/pipe.c */
+@@ -1228,11 +1232,11 @@ static inline int ksys_chmod(const char __user *filename, umode_t mode)
+ 	return do_fchmodat(AT_FDCWD, filename, mode);
+ }
+ 
+-extern long do_faccessat(int dfd, const char __user *filename, int mode);
++extern long do_faccessat(int dfd, const char __user *filename, int mode, int flags);
+ 
+ static inline long ksys_access(const char __user *filename, int mode)
+ {
+-	return do_faccessat(AT_FDCWD, filename, mode);
++	return do_faccessat(AT_FDCWD, filename, mode, 0);
+ }
+ 
+ extern int do_fchownat(int dfd, const char __user *filename, uid_t user,
+diff --git a/include/net/netprio_cgroup.h b/include/net/netprio_cgroup.h
+index 604190596..8ee5e0690 100644
+--- a/include/net/netprio_cgroup.h
++++ b/include/net/netprio_cgroup.h
+@@ -32,7 +32,7 @@ static inline u32 task_netprioidx(struct task_struct *p)
+ 
+ 	rcu_read_lock();
+ 	css = task_css(p, net_prio_cgrp_id);
+-	idx = css->cgroup->id;
++	idx = css->id;
+ 	rcu_read_unlock();
+ 	return idx;
+ }
+diff --git a/include/uapi/asm-generic/unistd.h b/include/uapi/asm-generic/unistd.h
+index be311b944..41ee87d2f 100644
+--- a/include/uapi/asm-generic/unistd.h
++++ b/include/uapi/asm-generic/unistd.h
+@@ -740,9 +740,13 @@ __SYSCALL(__NR_rseq, sys_rseq)
+ __SYSCALL(__NR_pidfd_send_signal, sys_pidfd_send_signal)
+ #define __NR_pidfd_open 434
+ __SYSCALL(__NR_pidfd_open, sys_pidfd_open)
++#define __NR_close_range 436
++__SYSCALL(__NR_close_range, sys_close_range)
++#define __NR_faccessat2 439
++__SYSCALL(__NR_faccessat2, sys_faccessat2)
+ 
+ #undef __NR_syscalls
+-#define __NR_syscalls 435
++#define __NR_syscalls 440
+ 
+ /*
+  * 32 bit systems traditionally used different
+diff --git a/include/uapi/linux/fcntl.h b/include/uapi/linux/fcntl.h
+index a2f8658f1..3dfed5046 100644
+--- a/include/uapi/linux/fcntl.h
++++ b/include/uapi/linux/fcntl.h
+@@ -82,6 +82,16 @@
+ #define AT_SYMLINK_NOFOLLOW	0x100   /* Do not follow symbolic links.  */
+ #define AT_REMOVEDIR		0x200   /* Remove directory instead of
+                                            unlinking file.  */
++/*
++ * The constants AT_REMOVEDIR and AT_EACCESS have the same value.  AT_EACCESS is
++ * meaningful only to faccessat, while AT_REMOVEDIR is meaningful only to
++ * unlinkat.  The two functions do completely different things and therefore,
++ * the flags can be allowed to overlap.  For example, passing AT_REMOVEDIR to
++ * faccessat would be undefined behavior and thus treating it equivalent to
++ * AT_EACCESS is valid undefined behavior.
++ */
++#define AT_EACCESS		0x200	/* Test access permitted for
++                                           effective IDs, not real IDs.  */
+ #define AT_SYMLINK_FOLLOW	0x400   /* Follow symbolic links.  */
+ #define AT_NO_AUTOMOUNT		0x800	/* Suppress terminal automount traversal */
+ #define AT_EMPTY_PATH		0x1000	/* Allow empty relative pathname */
+diff --git a/include/uapi/linux/rtnetlink.h b/include/uapi/linux/rtnetlink.h
+index 463993676..a500d85d5 100644
+--- a/include/uapi/linux/rtnetlink.h
++++ b/include/uapi/linux/rtnetlink.h
+@@ -157,6 +157,13 @@ enum {
+ 	RTM_GETCHAIN,
+ #define RTM_GETCHAIN RTM_GETCHAIN
+ 
++	RTM_NEWNEXTHOP = 104,
++#define RTM_NEWNEXTHOP	RTM_NEWNEXTHOP
++	RTM_DELNEXTHOP,
++#define RTM_DELNEXTHOP	RTM_DELNEXTHOP
++	RTM_GETNEXTHOP,
++#define RTM_GETNEXTHOP	RTM_GETNEXTHOP
++
+ 	__RTM_MAX,
+ #define RTM_MAX		(((__RTM_MAX + 3) & ~3) - 1)
+ };
+@@ -704,6 +711,8 @@ enum rtnetlink_groups {
+ #define RTNLGRP_IPV4_MROUTE_R	RTNLGRP_IPV4_MROUTE_R
+ 	RTNLGRP_IPV6_MROUTE_R,
+ #define RTNLGRP_IPV6_MROUTE_R	RTNLGRP_IPV6_MROUTE_R
++	RTNLGRP_NEXTHOP,
++#define RTNLGRP_NEXTHOP		RTNLGRP_NEXTHOP
+ 	__RTNLGRP_MAX
+ };
+ #define RTNLGRP_MAX	(__RTNLGRP_MAX - 1)
+diff --git a/include/uapi/linux/stat.h b/include/uapi/linux/stat.h
+index 543deb2d9..6d18f1991 100644
+--- a/include/uapi/linux/stat.h
++++ b/include/uapi/linux/stat.h
+@@ -123,7 +123,10 @@ struct statx {
+ 	__u32	stx_dev_major;	/* ID of device containing file [uncond] */
+ 	__u32	stx_dev_minor;
+ 	/* 0x90 */
+-	__u64	__spare2[14];	/* Spare space for future expansion */
++	__u64	stx_mnt_id;
++	__u64	__spare2;
++	/* 0xa0 */
++	__u64	__spare3[12];	/* Spare space for future expansion */
+ 	/* 0x100 */
+ };
+ 
+@@ -149,6 +152,8 @@ struct statx {
+ #define STATX_BASIC_STATS	0x000007ffU	/* The stuff in the normal stat struct */
+ #define STATX_BTIME		0x00000800U	/* Want/got stx_btime */
+ #define STATX_ALL		0x00000fffU	/* All currently supported flags */
++#define STATX_MNT_ID		0x00001000U	/* Got stx_mnt_id */
++
+ #define STATX__RESERVED		0x80000000U	/* Reserved for future struct statx expansion */
+ 
+ /*
+@@ -171,5 +176,6 @@ struct statx {
+ #define STATX_ATTR_AUTOMOUNT		0x00001000 /* Dir: Automount trigger */
+ #define STATX_ATTR_VERITY		0x00100000 /* [I] Verity protected file */
+ 
++#define STATX_ATTR_MOUNT_ROOT		0x00002000 /* Root of a mount */
+ 
+ #endif /* _UAPI_LINUX_STAT_H */
+diff --git a/kernel/cgroup/cgroup.c b/kernel/cgroup/cgroup.c
+index 73a52f949..84fac8692 100644
+--- a/kernel/cgroup/cgroup.c
++++ b/kernel/cgroup/cgroup.c
+@@ -1449,13 +1449,19 @@ struct cgroup *task_cgroup_from_root(struct task_struct *task,
+ 
+ static struct kernfs_syscall_ops cgroup_kf_syscall_ops;
+ 
++static bool cgroup_file_has_alias(struct cgroup *cgrp, const struct cftype *cft)
++{
++	return cft->ss && !(cft->flags & CFTYPE_NO_PREFIX) &&
++	       (cgrp->root->flags & CGRP_ROOT_NOPREFIX);
++}
++
+ static char *cgroup_file_name(struct cgroup *cgrp, const struct cftype *cft,
+-			      char *buf)
++			      char *buf, bool force_prefix)
+ {
+ 	struct cgroup_subsys *ss = cft->ss;
+ 
+ 	if (cft->ss && !(cft->flags & CFTYPE_NO_PREFIX) &&
+-	    !(cgrp->root->flags & CGRP_ROOT_NOPREFIX))
++	    (force_prefix || !(cgrp->root->flags & CGRP_ROOT_NOPREFIX)))
+ 		snprintf(buf, CGROUP_FILE_NAME_MAX, "%s.%s",
+ 			 cgroup_on_dfl(cgrp) ? ss->name : ss->legacy_name,
+ 			 cft->name);
+@@ -1621,7 +1627,10 @@ static void cgroup_rm_file(struct cgroup *cgrp, const struct cftype *cft)
+ 		del_timer_sync(&cfile->notify_timer);
+ 	}
+ 
+-	kernfs_remove_by_name(cgrp->kn, cgroup_file_name(cgrp, cft, name));
++	if (cgroup_file_has_alias(cgrp, cft))
++		kernfs_remove_by_name(cgrp->kn,
++				      cgroup_file_name(cgrp, cft, name, true));
++	kernfs_remove_by_name(cgrp->kn, cgroup_file_name(cgrp, cft, name, false));
+ }
+ 
+ /**
+@@ -3901,7 +3910,7 @@ static int cgroup_add_file(struct cgroup_subsys_state *css, struct cgroup *cgrp,
+ #ifdef CONFIG_DEBUG_LOCK_ALLOC
+ 	key = &cft->lockdep_key;
+ #endif
+-	kn = __kernfs_create_file(cgrp->kn, cgroup_file_name(cgrp, cft, name),
++	kn = __kernfs_create_file(cgrp->kn, cgroup_file_name(cgrp, cft, name, false),
+ 				  cgroup_file_mode(cft),
+ 				  GLOBAL_ROOT_UID, GLOBAL_ROOT_GID,
+ 				  0, cft->kf_ops, cft,
+@@ -3915,6 +3924,18 @@ static int cgroup_add_file(struct cgroup_subsys_state *css, struct cgroup *cgrp,
+ 		return ret;
+ 	}
+ 
++	/* Keep Android's noprefix files and provide the standard cpuset names. */
++	if (cgroup_file_has_alias(cgrp, cft)) {
++		struct kernfs_node *alias;
++
++		cgroup_file_name(cgrp, cft, name, true);
++		alias = kernfs_create_link(cgrp->kn, name, kn);
++		if (IS_ERR(alias)) {
++			kernfs_remove(kn);
++			return PTR_ERR(alias);
++		}
++	}
++
+ 	if (cft->file_offset) {
+ 		struct cgroup_file *cfile = (void *)css + cft->file_offset;
+ 
+diff --git a/net/core/netprio_cgroup.c b/net/core/netprio_cgroup.c
+index 239786608..7b19294a7 100644
+--- a/net/core/netprio_cgroup.c
++++ b/net/core/netprio_cgroup.c
+@@ -97,7 +97,7 @@ static int extend_netdev_table(struct net_device *dev, u32 target_idx)
+ static u32 netprio_prio(struct cgroup_subsys_state *css, struct net_device *dev)
+ {
+ 	struct netprio_map *map = rcu_dereference_rtnl(dev->priomap);
+-	int id = css->cgroup->id;
++	int id = css->id;
+ 
+ 	if (map && id < map->priomap_len)
+ 		return map->priomap[id];
+@@ -117,7 +117,7 @@ static int netprio_set_prio(struct cgroup_subsys_state *css,
+ 			    struct net_device *dev, u32 prio)
+ {
+ 	struct netprio_map *map;
+-	int id = css->cgroup->id;
++	int id = css->id;
+ 	int ret;
+ 
+ 	/* avoid extending priomap for zero writes */
+@@ -181,7 +181,7 @@ static void cgrp_css_free(struct cgroup_subsys_state *css)
+ 
+ static u64 read_prioidx(struct cgroup_subsys_state *css, struct cftype *cft)
+ {
+-	return css->cgroup->id;
++	return css->id;
+ }
+ 
+ static int read_priomap(struct seq_file *sf, void *v)
+@@ -243,7 +243,7 @@ static void net_prio_attach(struct cgroup_taskset *tset)
+ 	cgroup_sk_alloc_disable();
+ 
+ 	cgroup_taskset_for_each(p, css, tset) {
+-		void *v = (void *)(unsigned long)css->cgroup->id;
++		void *v = (void *)(unsigned long)css->id;
+ 
+ 		task_lock(p);
+ 		iterate_fd(p->files, 0, update_netprio, v);
+diff --git a/net/core/rtnetlink.c b/net/core/rtnetlink.c
+index efcae0b91..7c35862f2 100644
+--- a/net/core/rtnetlink.c
++++ b/net/core/rtnetlink.c
+@@ -4903,6 +4903,16 @@ static struct pernet_operations rtnetlink_net_ops = {
+ 	.exit = rtnetlink_net_exit,
+ };
+ 
++/* There are no nexthop objects on this kernel, so a dump of them is empty.
++ * Answering the request instead of EOPNOTSUPP lets systemd-networkd 258 and
++ * newer start: it enumerates nexthops unconditionally and treats any error
++ * as fatal. Creating or deleting one still fails with EOPNOTSUPP. */
++static int rtnl_dump_nexthop_none(struct sk_buff *skb,
++				  struct netlink_callback *cb)
++{
++	return 0;
++}
++
+ void __init rtnetlink_init(void)
+ {
+ 	if (register_pernet_subsys(&rtnetlink_net_ops))
+@@ -4919,6 +4929,8 @@ void __init rtnetlink_init(void)
+ 	rtnl_register(PF_UNSPEC, RTM_GETADDR, NULL, rtnl_dump_all, 0);
+ 	rtnl_register(PF_UNSPEC, RTM_GETROUTE, NULL, rtnl_dump_all, 0);
+ 	rtnl_register(PF_UNSPEC, RTM_GETNETCONF, NULL, rtnl_dump_all, 0);
++	rtnl_register(PF_UNSPEC, RTM_GETNEXTHOP, NULL, rtnl_dump_nexthop_none,
++		      0);
+ 
+ 	rtnl_register(PF_BRIDGE, RTM_NEWNEIGH, rtnl_fdb_add, NULL, 0);
+ 	rtnl_register(PF_BRIDGE, RTM_DELNEIGH, rtnl_fdb_del, NULL, 0);
+diff --git a/security/selinux/nlmsgtab.c b/security/selinux/nlmsgtab.c
+index 748988848..fd49f0522 100644
+--- a/security/selinux/nlmsgtab.c
++++ b/security/selinux/nlmsgtab.c
+@@ -83,6 +83,9 @@ static struct nlmsg_perm nlmsg_route_perms[] =
+ 	{ RTM_NEWCHAIN,		NETLINK_ROUTE_SOCKET__NLMSG_WRITE },
+ 	{ RTM_DELCHAIN,		NETLINK_ROUTE_SOCKET__NLMSG_WRITE },
+ 	{ RTM_GETCHAIN,		NETLINK_ROUTE_SOCKET__NLMSG_READ  },
++	{ RTM_NEWNEXTHOP,	NETLINK_ROUTE_SOCKET__NLMSG_WRITE },
++	{ RTM_DELNEXTHOP,	NETLINK_ROUTE_SOCKET__NLMSG_WRITE },
++	{ RTM_GETNEXTHOP,	NETLINK_ROUTE_SOCKET__NLMSG_READ  },
+ };
+ 
+ static const struct nlmsg_perm nlmsg_tcpdiag_perms[] =
+@@ -166,7 +169,7 @@ int selinux_nlmsg_lookup(u16 sclass, u16 nlmsg_type, u32 *perm)
+ 		 * structures at the top of this file with the new mappings
+ 		 * before updating the BUILD_BUG_ON() macro!
+ 		 */
+-		BUILD_BUG_ON(RTM_MAX != (RTM_NEWCHAIN + 3));
++		BUILD_BUG_ON(RTM_MAX != (RTM_NEWNEXTHOP + 3));
+ 		err = nlmsg_perm(nlmsg_type, perm, nlmsg_route_perms,
+ 				 sizeof(nlmsg_route_perms));
+ 		break;

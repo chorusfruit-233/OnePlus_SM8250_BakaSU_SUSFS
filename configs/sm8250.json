@@ -29,6 +29,25 @@
     "commit": "92464a4222007e210a89ca0620d0333cd57b5c87",
     "path": "module/vfs/src"
   },
+  "anykernel3": {
+    "repository": "https://github.com/osm0sis/AnyKernel3.git",
+    "ref": "master",
+    "commit": "41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1"
+  },
+  "droidspaces": {
+    "repository": "https://github.com/ravindu644/Droidspaces-OSS",
+    "ref": "v7.3.0",
+    "commit": "7bf4efabf8b8ce9a23feabbb323a79c28bb38672",
+    "config": "configs/droidspaces-4.19.config"
+  },
+  "systemd_backports": {
+    "repository": "https://github.com/Droidspaces/droidspaces-backports",
+    "ref": "main",
+    "commit": "be24159e5cc264b4491f5416d8efd9504031c42b",
+    "series": "kernel-4.19-series",
+    "patch": "droidspaces-4.19.patch",
+    "systemd_versions": "258-262"
+  },
   "clang": {
     "repository": "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86",
     "commit": "3f17560d9bd078537f29294c2bcf80b591821a09",

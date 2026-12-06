@@ -6,7 +6,9 @@ work=${1:?Usage: scripts/build.sh WORK_DIRECTORY}
 work=$(cd "$work" && pwd)
 kernel="$work/kernel"
 out="$work/out"
-defconfig=$(jq -er .kernel.defconfig "$root/configs/sm8250.json")
+profile="$root/configs/sm8250.json"
+defconfig=$(jq -er .kernel.defconfig "$profile")
+droidspaces_config="$root/$(jq -er .droidspaces.config "$profile")"
 jobs=${JOBS:-$(nproc)}
 
 test -s "$work/source-revisions.json"
@@ -17,6 +19,7 @@ kernel_make() {
 }
 
 kernel_make "$defconfig"
+"$kernel/scripts/kconfig/merge_config.sh" -m -O "$out" "$out/.config" "$droidspaces_config"
 lsm=$(sed -n 's/^CONFIG_LSM="\(.*\)"$/\1/p' "$out/.config")
 test -n "$lsm"
 case ",$lsm," in
@@ -31,8 +34,19 @@ esac
     --set-str CONFIG_LSM "$lsm"
 kernel_make olddefconfig
 
+while IFS= read -r setting; do
+    if ! grep -Fqx "$setting" "$out/.config"; then
+        printf 'Droidspaces config is missing %s\n' "$setting" >&2
+        exit 1
+    fi
+done < <(sed -n '/^CONFIG_.*=/p; /^# CONFIG_.* is not set$/p' "$droidspaces_config")
+if grep -qx 'CONFIG_ANDROID_PARANOID_NETWORK=y' "$out/.config"; then
+    echo 'Android paranoid networking conflicts with container networking' >&2
+    exit 1
+fi
 for option in ARM64 ARCH_KONA SECURITY_SELINUX KSU KSU_SUSFS KSU_SUSFS_SUS_PATH \
-              KSU_SUSFS_SUS_MOUNT HYBRIDMOUNT KEYS BBG TECHPACK_CAMERA_ONEPLUS; do
+              KSU_SUSFS_SUS_MOUNT HYBRIDMOUNT KEYS BBG TECHPACK_CAMERA_ONEPLUS \
+              BUILD_ARM64_UNCOMPRESSED_KERNEL; do
     if ! grep -qx "CONFIG_${option}=y" "$out/.config"; then
         printf 'Required built-in option missing: CONFIG_%s\n' "$option" >&2
         exit 1
@@ -54,10 +68,11 @@ kernel_make headers_install INSTALL_HDR_PATH="$out/usr"
 kernel_make -j"$jobs" security/selinux/
 kernel_make -j"$jobs" Image
 
-# Compile-time config checks alone do not show that each component was linked.
+# Verify the built-in components and the new ARM64 syscall handlers.
 symbols=$(aarch64-linux-gnu-nm --defined-only "$out/vmlinux" | awk 'NF == 3 {print $3}')
 for name in kernelsu_init ksu_preinit_runner_start ksu_preinit_runner_end \
-            susfs_init __lsm_baseband_guard hm_key_type; do
+            susfs_init __lsm_baseband_guard hm_key_type \
+            __arm64_sys_close_range __arm64_sys_faccessat2; do
     if ! grep -qx "$name" <<< "$symbols"; then
         printf 'Expected symbol missing from vmlinux: %s\n' "$name" >&2
         exit 1
@@ -67,14 +82,18 @@ test -s "$out/drivers/kernelsu/preinit/runner.elf"
 test -s "$out/arch/arm64/boot/Image"
 
 artifacts="$work/artifacts"
+package="OnePlus-8T-9R-BakaSU-SUSFS-Droidspaces-$(jq -er .droidspaces.ref "$profile")-AK3.zip"
 mkdir -p "$artifacts"
-gzip -n -c "$out/arch/arm64/boot/Image" > "$artifacts/Image.gz"
+"$root/scripts/package-ak3.sh" "$work/anykernel3" "$out/arch/arm64/boot/Image" "$artifacts/$package"
 install -m 0644 "$out/.config" "$artifacts/kernel.config"
 install -m 0644 "$work/source-revisions.json" "$artifacts/"
 {
     printf 'defconfig=%s\n' "$defconfig"
     printf 'kernel_release=%s\n' "$(cat "$out/include/config/kernel.release")"
     printf 'builder=%s\n' "$(git -C "$root" rev-parse HEAD)"
+    printf 'droidspaces=%s\n' "$(jq -er .droidspaces.ref "$profile")"
+    printf 'systemd_backport_target=%s\n' "$(jq -er .systemd_backports.systemd_versions "$profile")"
+    printf 'ak3_payload=Image\n'
     clang --version
 } > "$artifacts/build-info.txt"
-(cd "$artifacts" && sha256sum Image.gz kernel.config source-revisions.json build-info.txt > SHA256SUMS)
+(cd "$artifacts" && sha256sum "$package" kernel.config source-revisions.json build-info.txt > SHA256SUMS)

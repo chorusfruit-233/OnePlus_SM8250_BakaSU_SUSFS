@@ -54,6 +54,7 @@ fetch_source kernel "$kernel" shallow
 fetch_source bakasu "$kernel/KernelSU" full
 fetch_source baseband_guard "$kernel/Baseband-guard" full
 fetch_source hybridmount "$work/hybridmount" shallow
+fetch_source anykernel3 "$work/anykernel3" shallow
 
 apply_patch "$kernel/KernelSU" bakasu-compat.patch
 commit_adaptation "$kernel/KernelSU" 'Adapt BakaSU for OnePlus SM8250' kernel
@@ -66,6 +67,7 @@ cp -a "$work/hybridmount/$hybrid_path/." "$kernel/fs/hybridmount/"
 apply_patch "$kernel" susfs-4.19.patch
 apply_patch "$kernel" sm8250-integration.patch
 apply_patch "$kernel" hybridmount-4.19.patch
+apply_patch "$kernel" "$(read_config .systemd_backports.patch)"
 
 # Keep nested sources out of the prepared kernel's tree. Their upstream and
 # prepared SHAs are recorded separately in source-revisions.json.
