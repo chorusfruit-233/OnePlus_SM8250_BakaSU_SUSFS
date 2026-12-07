@@ -10,7 +10,7 @@
 | HybridMount | 内建 VFS 后端，使用 hm1 keyring 协议 |
 | Droidspaces | 对照 v7.3.0 启用命名空间、cgroup、NAT、nftables、macvlan 和容器文件系统 |
 | systemd | 回移 4.19 所缺的接口，目标为容器内 systemd 258–262 |
-| Mihomo eBPF | 延用原厂的 cgroup 地址钩子和报文重写，回移 TC socket lookup、`bpf_sk_assign` 和 hash/LRU map 原子取删 |
+| Mihomo eBPF | 沿用原厂的 cgroup 地址钩子和报文重写，回移 TC socket lookup、`bpf_sk_assign` 和 hash/LRU map 原子取删 |
 
 源码提交与 Android Clang 版本记录在 [configs/sm8250.json](configs/sm8250.json)。SUSFS 和接入补丁随仓库保存，其他组件在准备源码时按记录的提交获取。更新任一来源后可用同一构建流程复验。
 
@@ -24,7 +24,7 @@
 
 使用 [Droidspaces v7.3.0](https://github.com/ravindu644/Droidspaces-OSS/releases/tag/v7.3.0) 进行设备检查。4.19 仍走 Droidspaces 的旧挂载接口回退。WALT 保留，容器支持 CPU 绑核以及进程数、内存和 swap 限制，CFS CPU 百分比限额不可用。
 
-systemd 回移来自 [droidspaces-backports 的 4.19 系列](https://github.com/Droidspaces/droidspaces-backports/tree/be24159e5cc264b4491f5416d8efd9504031c42b/kernel-4.19-series)。适配包含 `statx` 挂载信息、`utimensat` 的 `AT_EMPTY_PATH`、`faccessat2`、`close_range` 和 rtnetlink nexthop 的兼容处理。原有 Qualcomm UART 时钟 ioctl 编号沿用上游。
+systemd 回移来自 [droidspaces-backports 的 4.19 系列](https://github.com/Droidspaces/droidspaces-backports/tree/be24159e5cc264b4491f5416d8efd9504031c42b/kernel-4.19-series)。适配包含 `CLONE_PIDFD`、`waitid(P_PIDFD)`、`SO_BINDTOIFINDEX`、`statx` 挂载信息、`utimensat` 的 `AT_EMPTY_PATH`、`faccessat2`、`close_range` 和 rtnetlink nexthop 的兼容处理。原有 Qualcomm UART 时钟 ioctl 编号沿用上游。
 
 ## Mihomo eBPF
 

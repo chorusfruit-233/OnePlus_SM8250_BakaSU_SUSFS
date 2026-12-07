@@ -3,7 +3,8 @@ Subject: Support Droidspaces and modern systemd on the official KB2000 kernel
 Droidspaces backports be24159e5cc264b4491f5416d8efd9504031c42b,
 kernel-4.19-series 0001 through 0009. The stock pidfd syscalls need the
 P_PIDFD waitid() selector (upstream 3695eae5fee0) and its socket layer
-needs SO_BINDTOIFINDEX (upstream f5dd3d0c9638). Keep stock peer groups.
+needs SO_BINDTOIFINDEX (upstream f5dd3d0c9638). Use the modern output-only
+CLONE_PIDFD ABI (upstream 9014143bab2f) and keep stock peer groups.
 Preserve the SUSFS lookup hooks with statx mount metadata and faccessat2.
 Extend both ARM syscall tables and the generic table without renumbering.
 
@@ -785,7 +786,7 @@ index d3960feb..372f4319 100755
  	wo.wo_pid	= pid;
  	wo.wo_flags	= options;
 diff --git a/kernel/fork.c b/kernel/fork.c
-index f72623b6..b21eaf6f 100755
+index f72623b6..5c787c02 100755
 --- a/kernel/fork.c
 +++ b/kernel/fork.c
 @@ -1740,6 +1740,14 @@ static __always_inline void delayed_free_task(struct task_struct *tsk)
@@ -803,6 +804,32 @@ index f72623b6..b21eaf6f 100755
  static int pidfd_release(struct inode *inode, struct file *file)
  {
  	struct pid *pid = file->private_data;
+@@ -1907,8 +1915,6 @@ static __latent_entropy struct task_struct *copy_process(
+ 	}
+ 
+ 	if (clone_flags & CLONE_PIDFD) {
+-		int reserved;
+-
+ 		/*
+ 		 * - CLONE_PARENT_SETTID is useless for pidfds and also
+ 		 *   parent_tidptr is used to return pidfds.
+@@ -1919,16 +1925,6 @@ static __latent_entropy struct task_struct *copy_process(
+ 		if (clone_flags &
+ 		    (CLONE_DETACHED | CLONE_PARENT_SETTID | CLONE_THREAD))
+ 			return ERR_PTR(-EINVAL);
+-
+-		/*
+-		 * Verify that parent_tidptr is sane so we can potentially
+-		 * reuse it later.
+-		 */
+-		if (get_user(reserved, parent_tidptr))
+-			return ERR_PTR(-EFAULT);
+-
+-		if (reserved != 0)
+-			return ERR_PTR(-EINVAL);
+ 	}
+ 
+ 	/*
 diff --git a/kernel/signal.c b/kernel/signal.c
 index 0d8c6d66..019a6a8d 100755
 --- a/kernel/signal.c
