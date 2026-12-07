@@ -1,7 +1,7 @@
 name: Build OnePlus SM8250
 on:
   push:
-    branches: [main]
+    branches: [kb2000-toraidl]
     paths:
       - .github/workflows/build.yml
       - ak3/**

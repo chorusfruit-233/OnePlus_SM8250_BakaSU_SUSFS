@@ -1,6 +1,8 @@
 # OnePlus SM8250 BakaSU + SUSFS
 
-一加 8T／9R 的 SM8250 内核构建仓库。首轮适配以 [toraidl 的原厂 ColorOS／OxygenOS 内核树](https://github.com/toraidl/android_kernel_oneplus_sm8250/tree/bpf-5.15-backport) 为基线，使用其默认分支 `bpf-5.15-backport`、Linux **4.19.325** 和 `vendor/kona-perf_defconfig`。分支名中的 5.15 指 BPF 回移来源。
+一加 8T 国行 KB2000 的测试分支。以 toraidl 的默认分支 `bpf-5.15-backport`、Linux **4.19.325** 和 `vendor/kona-perf_defconfig` 为基线。分支名中的 5.15 指 BPF 回移来源。[toraidl 内核源码](https://github.com/toraidl/android_kernel_oneplus_sm8250/tree/302ad90819725ae7040524e75c293b493b4b751c)
+
+此包内建 WLAN、音频和 RMNET 驱动，包含 `KB2000_14.0.0.602(CN01C20P01)` 原厂公开模块证书。内核强制校验模块的签名与符号版本。附件的 `kb2000-14.0.0.602-module-abi.tsv` 记录此内核和外置原厂驱动之间仍存在的符号版本差异。
 
 | 组件 | 接入方式 |
 | --- | --- |
@@ -15,7 +17,7 @@
 
 ## AnyKernel3 刷机包
 
-从 [GitHub Actions](https://github.com/chorusfruit-233/OnePlus_SM8250_BakaSU_SUSFS/actions/workflows/build.yml) 下载 `OnePlus-SM8250-AnyKernel3` 构建附件，里面的 `*-AK3.zip` 是安装包。同目录的 `SHA256SUMS` 用于校验安装包和构建记录。设备检查针对一加 8T（`kebab`）和 9R（`lemonades`）。
+从 GitHub Actions 下载 `OnePlus-SM8250-AnyKernel3` 构建附件，里面的 `*-AK3.zip` 是安装包，同目录的 `SHA256SUMS` 用于校验。设备检查针对一加 8T（`kebab`）。[GitHub Actions](https://github.com/chorusfruit-233/OnePlus_SM8250_BakaSU_SUSFS/actions/workflows/build.yml?query=branch%3Akb2000-toraidl)
 
 安装器通过 AnyKernel3 替换当前 A/B 槽位的 boot 内核，沿用 ROM 的 ramdisk、设备树和内核压缩格式。CI 用合成 boot v2 镜像验证重打包。真机启动、厂商模块兼容性和容器启动需要在实际 ROM 上验证。
 
