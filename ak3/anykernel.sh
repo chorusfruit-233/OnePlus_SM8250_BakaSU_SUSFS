@@ -2,7 +2,7 @@
 ## OnePlus 8T SM8250
 
 properties() { '
-kernel.string=OnePlus 8T BakaSU + SUSFS
+kernel.string=OnePlus 8T KB2000 .602 Boot Control
 do.devicecheck=1
 do.modules=0
 do.systemless=0

@@ -1,7 +1,7 @@
 name: Build OnePlus 8T KB2000
 on:
   push:
-    branches: [main, kb2000-official]
+    branches: [main, kb2000-official, kb2000-boot-control]
     paths:
       - .github/workflows/build.yml
       - ak3/**
