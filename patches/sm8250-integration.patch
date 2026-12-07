@@ -3,16 +3,17 @@ Wire BakaSU, SUSFS, Baseband Guard and HybridMount into the official OnePlus ker
 Preserve the vendor exec path and the stock SELinux and module signature checks.
 
 diff --git a/OplusKernelEnvConfig.mk b/OplusKernelEnvConfig.mk
-index a97096f1..048bae42 100755
+index a97096f1..6156fcdf 100755
 --- a/OplusKernelEnvConfig.mk
 +++ b/OplusKernelEnvConfig.mk
-@@ -17,6 +17,11 @@
+@@ -17,6 +17,12 @@
  
  -include oplus_native_features.mk
  
 +# Preserve the native feature flags read by recursive Kbuild Makefiles.
-+export OPLUS_FEATURE_MEMLEAK_DETECT OPLUS_FEATURE_PADL_STATISTICS \
-+       OPLUS_FEATURE_PROCESS_RECLAIM OPLUS_FEATURE_UFSPLUS \
++export OPLUS_FEATURE_ADFR_KERNEL OPLUS_FEATURE_MEMLEAK_DETECT \
++       OPLUS_FEATURE_PADL_STATISTICS OPLUS_FEATURE_PROCESS_RECLAIM \
++       OPLUS_FEATURE_PXLW_IRIS5 OPLUS_FEATURE_UFSPLUS \
 +       OPLUS_FEATURE_UFS_SHOW_LATENCY OPLUS_FEATURE_WIFI_ROUTERBOOST
 +
  ###ifdef OPLUS_ARCH_INJECT
@@ -77,6 +78,21 @@ index 7ce38eed..5d9f5e3b 100755
  
  #ifdef OPLUS_FEATURE_SAUPWK
  	if(oplus_sync_saupwk_event)
+diff --git a/drivers/platform/msm/gsi/gsi.c b/drivers/platform/msm/gsi/gsi.c
+index 365bb1d2..015f7ec2 100644
+--- a/drivers/platform/msm/gsi/gsi.c
++++ b/drivers/platform/msm/gsi/gsi.c
+@@ -2649,8 +2649,8 @@ static void __gsi_read_channel_scratch(unsigned long chan_hdl,
+ 			gsi_ctx->per.ee));
+ }
+ 
+-static union __packed gsi_channel_scratch __gsi_update_mhi_channel_scratch(
+-	unsigned long chan_hdl, struct __packed gsi_mhi_channel_scratch mscr)
++static union gsi_channel_scratch __gsi_update_mhi_channel_scratch(
++	unsigned long chan_hdl, struct gsi_mhi_channel_scratch mscr)
+ {
+ 	union __packed gsi_channel_scratch scr;
+ 
 diff --git a/fs/Kconfig b/fs/Kconfig
 index 104c2496..765a029e 100755
 --- a/fs/Kconfig
