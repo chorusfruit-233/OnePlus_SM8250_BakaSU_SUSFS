@@ -77,6 +77,7 @@ apply_patch "$kernel" susfs-4.19.patch
 apply_patch "$kernel" sm8250-integration.patch
 apply_patch "$kernel" hybridmount-4.19.patch
 apply_patch "$kernel" "$(read_config .systemd_backports.patch)"
+apply_patch "$kernel" kb2000-stock-module-abi.patch
 
 # Keep nested sources out of the prepared kernel's tree. Their upstream and
 # prepared SHAs are recorded separately in source-revisions.json.
