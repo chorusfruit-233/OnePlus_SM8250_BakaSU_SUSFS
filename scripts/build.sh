@@ -111,7 +111,7 @@ awk '
         next
     }
     FNR == 1 { print "symbol\texpected\tbuilt" }
-    version[$2] != $1 {
+    !($2 in version) || version[$2] != $1 {
         printf "%s\t%s\t%s\n", $2, $1, ($2 in version ? version[$2] : "missing")
     }
 ' "$out/Module.symvers" "$module_versions" > "$artifacts/$abi_report"
